@@ -1,0 +1,90 @@
+# name: test/sql/pending.test
+# description: read_session_pending: tool calls with no result and no later turn end (cof's _open_calls)
+# group: [sql]
+
+require quackie_stack
+
+require json
+
+# a finished call gives no row
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/claude/done.jsonl');
+----
+0
+
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/pi/done.jsonl');
+----
+0
+
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/agy/brain/done/.system_generated/logs/transcript.jsonl');
+----
+0
+
+# a call with no result gives one row; a turn end before the call does not close it
+query TTTTTTII
+SELECT session_id, runtime, call_id, tool, input ->> '$.command', ts, turn, seq
+FROM read_session_pending('test/data/pending/claude/open.jsonl');
+----
+open	claude-code	c2	Bash	sleep 9	2026-01-01T00:00:05Z	2	5
+
+query TTTTTTI
+SELECT session_id, runtime, call_id, tool, input ->> '$.command', ts, turn
+FROM read_session_pending('test/data/pending/pi/open.jsonl');
+----
+pi-open	pi	p2	bash	sleep 9	2026-01-01T00:00:04Z	2
+
+query TTTTTTI
+SELECT session_id, runtime, call_id, tool, input ->> '$.command', ts, turn
+FROM read_session_pending('test/data/pending/agy/brain/open/.system_generated/logs/transcript.jsonl');
+----
+open	agy	3.0	run_command	sleep 9	2026-01-01T00:00:03Z	2
+
+# a call with no result before a turn end gives no row
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/claude/closed.jsonl');
+----
+0
+
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/pi/closed.jsonl');
+----
+0
+
+query I
+SELECT count(*) FROM read_session_pending('test/data/pending/agy/brain/closed/.system_generated/logs/transcript.jsonl');
+----
+0
+
+# as cof: sidechain records and server_tool_use are not counted; only the main call is open
+query T
+SELECT call_id FROM read_session_pending('test/data/pending/claude/other.jsonl');
+----
+c4
+
+# sub-agent files are left out by default; with subagents := true their calls are rows
+query T
+SELECT call_id FROM read_session_pending('test/data/pending/claude/**/*.jsonl') ORDER BY ALL;
+----
+c2
+c4
+
+query TT
+SELECT session_id, call_id FROM read_session_pending('test/data/pending/claude/**/*.jsonl', subagents := true) ORDER BY ALL;
+----
+open	c2
+open/agent-a1	c5
+other	c4
+
+# a turn end in one file closes nothing in another
+query I
+SELECT count(*) FROM read_session_pending(['test/data/pending/claude/open.jsonl', 'test/data/pending/pi/closed.jsonl']);
+----
+1
+
+# runtime is checked as in read_session_events
+statement error
+SELECT * FROM read_session_pending('test/data/pending/claude/done.jsonl', runtime := 'pi');
+----
+unsupported runtime

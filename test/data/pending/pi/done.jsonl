@@ -1,0 +1,4 @@
+{"type": "session", "version": 3, "id": "pi-done", "cwd": "/w"}
+{"type": "message", "id": "e1", "parentId": null, "timestamp": "2026-01-01T00:00:01Z", "message": {"role": "user", "content": "go"}}
+{"type": "message", "id": "e2", "parentId": null, "timestamp": "2026-01-01T00:00:02Z", "message": {"role": "assistant", "stopReason": "toolUse", "content": [{"type": "toolCall", "id": "p1", "name": "bash", "arguments": {"command": "ls"}}]}}
+{"type": "message", "id": "e3", "parentId": null, "timestamp": "2026-01-01T00:00:03Z", "message": {"role": "toolResult", "toolCallId": "p1", "toolName": "bash", "content": [{"type": "text", "text": "ok"}]}}

@@ -12,6 +12,7 @@
 //   read_session_events   the event table: one row per message part
 //   read_session_list     one row per document (a session or a sub-agent)
 //   read_session          duck_blocks, built from events (and read_session_list)
+//   read_session_pending  one row per tool call with no result and no later turn end
 //
 // Internal: one front per runtime turns that runtime's records into event rows, and
 // read_session_events adds the shared tail. DuckDB has no private macros, so these are public:
@@ -872,6 +873,41 @@ WHERE NOT (s.rt = 'agy' AND ends_with(s.fn, '/.system_generated/logs/transcript_
 ORDER BY s.fn
 )SQL";
 
+// The open tool calls, by the rule of cof's _open_calls: a call is open until a result with its id, or a
+// turn end, comes after it (a crashed call never gets a result). The turn ends are cof's turn_end of each
+// runtime: Claude Code stop_reason end_turn, pi stopReason stop, agy a model message (agy writes no stop
+// marker); none counts when its record also has a call. cof does not count a sidechain record of a main
+// file, or a server_tool_use: the events do not carry those two facts, so skip reads them from the ledger.
+static const char *PENDING_SQL = R"SQL(
+WITH skip AS (
+    SELECT l.filename AS fn, l.source_seq,
+           coalesce(l.record::JSON ->> '$.isSidechain' = 'true', false) AND NOT contains(l.filename, '/subagents/') AS side,
+           l.record::JSON AS j
+    FROM read_session_ledger(src, subagents := subagents) l
+    WHERE l.runtime = 'claude-code' AND l.disposition = 'emitted'
+), e AS MATERIALIZED (
+    SELECT x.*, x.filename AS fn,
+           x.kind = 'tool_call' AND coalesce(json_extract_string(k.j, '$.message.content[' || (x.source_part // 1000) || '].type')
+                                            = 'server_tool_use', false) AS is_server
+    FROM read_session_events(src, runtime := runtime, subagents := subagents) x
+    LEFT JOIN skip k ON k.fn = x.filename AND k.source_seq = x.source_seq
+    WHERE NOT coalesce(k.side, false)
+), ends AS (
+    SELECT t.fn, t.seq FROM e t
+    WHERE t.actor = 'agent'
+      AND CASE t.runtime WHEN 'claude-code' THEN t.data::JSON ->> '$.record.stop_reason' = 'end_turn'
+                         WHEN 'pi' THEN t.data::JSON ->> '$.record.stop_reason' = 'stop'
+                         WHEN 'agy' THEN t.kind = 'message' END
+      AND NOT EXISTS (SELECT 1 FROM e c WHERE c.fn = t.fn AND c.source_seq = t.source_seq AND c.kind = 'tool_call')
+)
+SELECT c.session_id, c.runtime, c.call_id, c.tool, c.data::JSON -> '$.input' AS input, c.ts, c.turn, c.seq
+FROM e c
+WHERE c.kind = 'tool_call' AND NOT c.is_server AND c.call_id <> ''
+  AND NOT EXISTS (SELECT 1 FROM e r WHERE r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND r.seq > c.seq)
+  AND NOT EXISTS (SELECT 1 FROM ends t WHERE t.fn = c.fn AND t.seq > c.seq)
+ORDER BY c.fn, c.seq
+)SQL";
+
 // read_session and read_opencode_session: one text in three parts, joined around the two entries it reads
 static const char *BLOCKS_HEAD = R"SQL(
 WITH e AS MATERIALIZED (
@@ -1333,6 +1369,11 @@ static const DefaultTableMacro CHATLOG_MACROS[] = {
      {"src", nullptr},
      {{"runtime", "'auto'"}, {"subagents", "true"}, {nullptr, nullptr}},
      EVENTS_SQL.c_str()},
+    {DEFAULT_SCHEMA,
+     "read_session_pending",
+     {"src", nullptr},
+     {{"runtime", "'auto'"}, {"subagents", "false"}, {nullptr, nullptr}},
+     PENDING_SQL},
     {DEFAULT_SCHEMA, "read_session_list", {"src", nullptr}, {{"subagents", "true"}, {nullptr, nullptr}}, SESSIONS_SQL},
     {DEFAULT_SCHEMA,
      "read_session",

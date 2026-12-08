@@ -1,0 +1,2 @@
+{"type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:01Z", "isSidechain": true, "message": {"role": "user", "content": "task"}, "origin": {"kind": "human"}}
+{"type": "assistant", "uuid": "u2", "timestamp": "2026-01-01T00:00:02Z", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "c5", "name": "Bash", "input": {"command": "in sub"}}], "stop_reason": "tool_use", "id": "m2", "model": "x"}}

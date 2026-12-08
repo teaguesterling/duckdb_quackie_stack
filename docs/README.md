@@ -47,11 +47,12 @@ The examples below use the synthetic logs in `test/data/claude/`.
 | `read_session_events` | message part (an event) | json |
 | `read_session` | duck_block | json, markdown, duck_block_utils |
 | `read_session_list` | session or sub-agent | json |
+| `read_session_pending` | tool call with no result yet | json |
 | `read_session_records` | line of a file, verbatim | json |
 | `read_session_lines` | line of a file, parsed | json |
 | `read_session_ledger` | line of a file, with its disposition | json |
 
-All functions take `subagents := true` (the default). This also reads the sub-agent logs under
+All functions take `subagents`; the default is `true`, except for `read_session_pending`. `true` also reads the sub-agent logs under
 `<session>/subagents/`. A sub-agent's `session_id` is `<parent session>/<agent file name>`.
 
 ### read_session_events
@@ -146,6 +147,21 @@ session_id                                     title            parent_session_i
 
 Columns: `session_id, runtime, title, parent_session_id, parent_call_id, agent_type, started_at,
 ended_at, cwd, git_branch, unknown_records, invalid_records, filename`.
+
+### read_session_pending
+
+`read_session_pending(path, runtime := 'auto', subagents := false)` gives one row per tool call with
+no result yet. Columns: `session_id, runtime, call_id, tool, input, ts, turn, seq`.
+
+A turn end after a call closes it, because a crashed call never gets a result. A turn end is a model
+message with no tool call and:
+
+- Claude Code: `stop_reason` is `end_turn`.
+- pi: `stopReason` is `stop`.
+- agy: the step has content. agy writes no stop marker, so this is an inference.
+
+In Claude Code logs, `server_tool_use` and the sidechain records of a main file are not counted.
+A row does not say if the tool runs or waits for a permission. opencode is not covered.
 
 ### read_session_records
 

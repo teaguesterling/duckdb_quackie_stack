@@ -1,0 +1,3 @@
+{"type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:01Z", "isSidechain": false, "message": {"role": "user", "content": "go"}, "origin": {"kind": "human"}}
+{"type": "assistant", "uuid": "u2", "timestamp": "2026-01-01T00:00:02Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "c3", "name": "Bash", "input": {"command": "crash"}}], "stop_reason": "tool_use", "id": "m2", "model": "x"}}
+{"type": "assistant", "uuid": "u3", "timestamp": "2026-01-01T00:00:03Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "went on"}], "stop_reason": "end_turn", "id": "m3", "model": "x"}}
