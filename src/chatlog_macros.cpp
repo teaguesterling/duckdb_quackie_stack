@@ -249,7 +249,9 @@ WITH ln AS MATERIALIZED (
     SELECT l.filename AS fn, l.session_id AS sid, l.source_seq, l.source_offset, l.j,
            l.j ->> '$.type' AS rtype, l.j ->> '$.attachment.type' AS atype,
            parse_filename(l.filename, true) AS stem
-    FROM read_session_lines(src, subagents := subagents) l
+    -- only_rt: read_session_events filters each front to the files of its runtime, but that filter does
+    -- not reach the lines, so without it this front parsed every pi and agy line too
+    FROM quackie_stack_lines(src, subagents := subagents, only_rt := 'claude-code') l
     WHERE (l.j ->> '$.type' IN ('user', 'assistant', 'attachment')
            OR (l.j ->> '$.type' = 'system' AND l.j ->> '$.subtype' IN ('model_refusal_fallback', 'model_refusal_no_fallback')))
 ), msg AS (
@@ -439,25 +441,44 @@ SELECT ev.*, 'claude-code' AS runtime FROM ev
 // Claude-Code-shaped object (uuid, parentUuid, timestamp, message.model, message.usage with the
 // Claude Code key names), so that the shared tail reads both runtimes unchanged.
 static const char *EV_PI_SQL = R"SQL(
-WITH ln AS MATERIALIZED (
-    SELECT l.filename AS fn, l.session_id AS sid, l.source_seq, l.source_offset, l.j AS raw,
-           l.j ->> '$.type' AS rtype, l.j ->> '$.message.role' AS role
-    FROM quackie_stack_lines(src, subagents := subagents) l
-    WHERE l.is_pi AND l.j IS NOT NULL
+WITH ln AS (
+    -- each record is parsed once, into the fields read below. Each JSON function call parses its whole
+    -- input and keeps that parse until its result is dropped; a file of a few hundred lines is one
+    -- vector, so each path read (j ->> '$.x') held a parse of the whole file: a 180 MB session needed
+    -- 12 GB. A field is VARCHAR where it was read with ->>, JSON where it was read with ->
+    SELECT l.filename AS fn, l.session_id AS sid, l.source_seq, l.source_offset,
+           json_transform(l.line_text, '{"type": "VARCHAR", "id": "VARCHAR", "parentId": "VARCHAR",
+               "timestamp": "VARCHAR", "customType": "VARCHAR", "display": "JSON", "summary": "VARCHAR",
+               "fromId": "JSON", "firstKeptEntryId": "JSON", "tokensBefore": "JSON", "systemMessage": "JSON",
+               "usage": "JSON", "content": "JSON",
+               "message": {"role": "VARCHAR", "model": "VARCHAR", "usage": "JSON", "stopReason": "JSON",
+                 "rawStopReason": "JSON", "diagnostics": "JSON", "responseModel": "VARCHAR", "provider": "VARCHAR",
+                 "thinkingLevel": "VARCHAR", "toolName": "VARCHAR", "toolCallId": "VARCHAR", "isError": "JSON",
+                 "details": "JSON", "nestedCalls": "JSON", "errorMessage": "VARCHAR", "command": "VARCHAR",
+                 "output": "VARCHAR", "exitCode": "JSON", "cancelled": "JSON", "truncated": "JSON",
+                 "toolsAdded": "JSON", "toolsRemoved": "JSON", "sections": "JSON", "content": "JSON"}}') AS r
+    FROM quackie_stack_lines(src, subagents := subagents, only_rt := 'pi') l
+    -- a JSON object, tested without l.j: its cast and json_type parse each line twice more
+    WHERE l.is_pi AND json_valid(l.line_text) AND starts_with(ltrim(l.line_text, E' \t\r\n'), '{')
+), lnf AS (
+    SELECT fn, sid, source_seq, source_offset, r, r.message AS m, r.type AS rtype, r.message.role AS role,
+           r.message.stopReason ->> '$' AS stop,
+           coalesce(r.message.content, r.content) AS content_json
+    FROM ln
 ), base AS (
     SELECT *,
-           json_object('uuid', raw ->> '$.id', 'parentUuid', raw ->> '$.parentId', 'timestamp', raw ->> '$.timestamp',
-                       'message', json_object('model', raw ->> '$.message.model',
-                         'usage', json_object('input_tokens', raw -> '$.message.usage.input',
-                                              'output_tokens', raw -> '$.message.usage.output',
-                                              'cache_read_input_tokens', raw -> '$.message.usage.cacheRead',
-                                              'cache_creation_input_tokens', raw -> '$.message.usage.cacheWrite'))) AS j,
+           json_object('uuid', r.id, 'parentUuid', r.parentId, 'timestamp', r.timestamp,
+                       'message', json_object('model', m.model,
+                         'usage', json_object('input_tokens', m.usage -> '$.input',
+                                              'output_tokens', m.usage -> '$.output',
+                                              'cache_read_input_tokens', m.usage -> '$.cacheRead',
+                                              'cache_creation_input_tokens', m.usage -> '$.cacheWrite'))) AS j,
            -- user and custom_message content is a string or a list; the others are lists
-           CASE json_type(coalesce(raw -> '$.message.content', raw -> '$.content'))
-             WHEN 'VARCHAR' THEN [json_object('type', 'text', 'text', coalesce(raw ->> '$.message.content', raw ->> '$.content'))]
-             WHEN 'ARRAY' THEN CAST(coalesce(raw -> '$.message.content', raw -> '$.content') AS JSON[])
+           CASE json_type(content_json)
+             WHEN 'VARCHAR' THEN [json_object('type', 'text', 'text', content_json ->> '$')]
+             WHEN 'ARRAY' THEN CAST(content_json AS JSON[])
              ELSE []::JSON[] END AS parts
-    FROM ln
+    FROM lnf
 ), rec AS (
     SELECT *,
            trim(array_to_string(list_transform(list_filter(parts, lambda p: p ->> '$.type' = 'text'),
@@ -474,9 +495,8 @@ WITH ln AS MATERIALIZED (
     SELECT *, unnest(parts) AS part, generate_subscripts(parts, 1) - 1 AS i FROM urec
 ), apart AS (
     SELECT *, unnest(parts) AS part, generate_subscripts(parts, 1) - 1 AS i,
-           json_object('model', raw ->> '$.message.model', 'usage', raw -> '$.message.usage',
-                       'stop_reason', raw ->> '$.message.stopReason', 'responseModel', raw ->> '$.message.responseModel',
-                       'provider', raw ->> '$.message.provider', 'thinkingLevel', raw ->> '$.message.thinkingLevel') AS rj
+           json_object('model', m.model, 'usage', m.usage, 'stop_reason', stop, 'responseModel', m.responseModel,
+                       'provider', m.provider, 'thinkingLevel', m.thinkingLevel) AS rj
     FROM rec WHERE rtype = 'message' AND role = 'assistant'
 ), rpart AS (
     -- a tool result with no content still gives one event, so that its call has a result
@@ -487,9 +507,9 @@ WITH ln AS MATERIALIZED (
     SELECT *, unnest(parts) AS part, generate_subscripts(parts, 1) - 1 AS i FROM rec WHERE rtype = 'custom_message'
 ), sys AS (
     SELECT *,
-           CASE json_type(raw, '$.message.content') WHEN 'VARCHAR' THEN raw ->> '$.message.content' ELSE text_all END AS ctext,
-           list_filter(coalesce(json_keys(raw, '$.message.sections'), []), lambda k: k <> 'skills') AS ks,
-           raw -> '$.message.sections' AS secs
+           CASE json_type(m.content) WHEN 'VARCHAR' THEN m.content ->> '$' ELSE text_all END AS ctext,
+           list_filter(coalesce(json_keys(m.sections), []), lambda k: k <> 'skills') AS ks,
+           m.sections AS secs
     FROM rec WHERE rtype = 'message' AND role = 'system'
 ), sysb AS (
     SELECT *,
@@ -535,38 +555,36 @@ WITH ln AS MATERIALIZED (
                           OR coalesce((part -> '$.arguments')::VARCHAR, 'null') NOT IN ('null', '{}', '[]', '""', '0', 'false'))
                   THEN sid || ':' || source_offset || '#tu' || len(list_filter(parts[1:i], lambda p: p ->> '$.type' = 'toolCall'))
            END,
-           raw ->> '$.id'
+           r.id
     FROM apart
     UNION ALL
     -- tool results: one event per part
     SELECT fn, sid, source_seq, source_offset, (i * 1000)::BIGINT, j, NULL, 'tool', 'tool_result',
-           raw ->> '$.message.toolName', raw ->> '$.message.toolCallId',
+           m.toolName, m.toolCallId,
            CASE WHEN part IS NULL OR part ->> '$.type' = 'text' THEN 'text' ELSE 'json' END,
            CASE WHEN part ->> '$.type' = 'text' THEN part ->> '$.text' ELSE part::VARCHAR END,
-           CASE WHEN i = 0 THEN json_object('is_error', raw -> '$.message.isError', 'details', raw -> '$.message.details',
-                                            'usage', raw -> '$.message.usage', 'nestedCalls', raw -> '$.message.nestedCalls')
-                ELSE json_object('is_error', raw -> '$.message.isError') END::VARCHAR,
+           CASE WHEN i = 0 THEN json_object('is_error', m.isError, 'details', m.details, 'usage', m.usage,
+                                            'nestedCalls', m.nestedCalls)
+                ELSE json_object('is_error', m.isError) END::VARCHAR,
            NULL, NULL
     FROM rpart
     UNION ALL
     -- harness errors: an assistant message that stopped on an error or an abort
     SELECT fn, sid, source_seq, source_offset, (len(parts) * 1000)::BIGINT, j, NULL, 'harness', 'error', NULL, NULL, 'text',
-           coalesce(raw ->> '$.message.errorMessage',
-                    CASE raw ->> '$.message.stopReason' WHEN 'aborted' THEN 'Operation aborted' ELSE 'error' END),
-           json_object('stopReason', raw -> '$.message.stopReason', 'rawStopReason', raw -> '$.message.rawStopReason',
-                       'diagnostics', raw -> '$.message.diagnostics')::VARCHAR,
+           coalesce(m.errorMessage, CASE stop WHEN 'aborted' THEN 'Operation aborted' ELSE 'error' END),
+           json_object('stopReason', m.stopReason, 'rawStopReason', m.rawStopReason,
+                       'diagnostics', m.diagnostics)::VARCHAR,
            NULL, NULL
-    FROM rec WHERE rtype = 'message' AND role = 'assistant' AND raw ->> '$.message.stopReason' IN ('error', 'aborted')
+    FROM rec WHERE rtype = 'message' AND role = 'assistant' AND stop IN ('error', 'aborted')
     UNION ALL
     -- a user shell command (!): a call and its result, linked by the entry id
-    SELECT fn, sid, source_seq, source_offset, 0, j, NULL, 'user', 'tool_call', 'bash', raw ->> '$.id', 'json', NULL,
-           json_object('input', json_object('command', raw ->> '$.message.command'))::VARCHAR, NULL, NULL
+    SELECT fn, sid, source_seq, source_offset, 0, j, NULL, 'user', 'tool_call', 'bash', r.id, 'json', NULL,
+           json_object('input', json_object('command', m.command))::VARCHAR, NULL, NULL
     FROM rec WHERE rtype = 'message' AND role = 'bashExecution'
     UNION ALL
-    SELECT fn, sid, source_seq, source_offset, 1000, j, NULL, 'tool', 'tool_result', 'bash', raw ->> '$.id', 'text',
-           raw ->> '$.message.output',
-           json_object('exitCode', raw -> '$.message.exitCode', 'cancelled', raw -> '$.message.cancelled',
-                       'truncated', raw -> '$.message.truncated')::VARCHAR, NULL, NULL
+    SELECT fn, sid, source_seq, source_offset, 1000, j, NULL, 'tool', 'tool_result', 'bash', r.id, 'text',
+           m.output,
+           json_object('exitCode', m.exitCode, 'cancelled', m.cancelled, 'truncated', m.truncated)::VARCHAR, NULL, NULL
     FROM rec WHERE rtype = 'message' AND role = 'bashExecution'
     UNION ALL
     -- extension messages open a run
@@ -574,18 +592,18 @@ WITH ln AS MATERIALIZED (
            NULL, NULL,
            CASE WHEN part ->> '$.type' = 'text' THEN 'markdown' ELSE 'json' END,
            CASE WHEN part ->> '$.type' = 'text' THEN part ->> '$.text' ELSE part::VARCHAR END,
-           CASE WHEN i = 0 THEN json_object('customType', raw ->> '$.customType', 'display', raw -> '$.display')::VARCHAR END,
+           CASE WHEN i = 0 THEN json_object('customType', r.customType, 'display', r.display)::VARCHAR END,
            NULL, NULL
     FROM cpart
     UNION ALL
     -- compaction and branch summaries
     SELECT fn, sid, source_seq, source_offset, 0, j, NULL, 'harness',
-           CASE rtype WHEN 'compaction' THEN 'compaction' ELSE 'message' END, NULL, NULL, 'markdown', raw ->> '$.summary',
+           CASE rtype WHEN 'compaction' THEN 'compaction' ELSE 'message' END, NULL, NULL, 'markdown', r.summary,
            CASE rtype WHEN 'compaction'
-             THEN json_object('firstKeptEntryId', raw -> '$.firstKeptEntryId', 'tokensBefore', raw -> '$.tokensBefore',
-                              'systemMessage', raw -> '$.systemMessage', 'usage', raw -> '$.usage')
-             ELSE json_object('fromId', raw -> '$.fromId', 'usage', raw -> '$.usage') END::VARCHAR,
-           CASE WHEN rtype = 'compaction' AND trim(coalesce(raw ->> '$.summary', ''), E' \t\r\n') <> ''
+             THEN json_object('firstKeptEntryId', r.firstKeptEntryId, 'tokensBefore', r.tokensBefore,
+                              'systemMessage', r.systemMessage, 'usage', r.usage)
+             ELSE json_object('fromId', r.fromId, 'usage', r.usage) END::VARCHAR,
+           CASE WHEN rtype = 'compaction' AND trim(coalesce(r.summary, ''), E' \t\r\n') <> ''
                 THEN sid || ':' || source_offset END,
            NULL
     FROM rec WHERE rtype IN ('compaction', 'branch_summary')
@@ -594,9 +612,9 @@ WITH ln AS MATERIALIZED (
     SELECT fn, sid, source_seq, source_offset, sp, j, NULL, 'system', kd, NULL, NULL, 'markdown', b, dt, NULL, NULL
     FROM (
         SELECT fn, sid, source_seq, source_offset, 0 AS sp, j, 'system_prompt' AS kd, coalesce(body, '') AS b,
-               json_object('toolsAdded', raw -> '$.message.toolsAdded', 'toolsRemoved', raw -> '$.message.toolsRemoved')::VARCHAR AS dt
+               json_object('toolsAdded', m.toolsAdded, 'toolsRemoved', m.toolsRemoved)::VARCHAR AS dt
         FROM sysb
-        WHERE body IS NOT NULL OR (raw -> '$.message.toolsAdded') IS NOT NULL OR (raw -> '$.message.toolsRemoved') IS NOT NULL
+        WHERE body IS NOT NULL OR m.toolsAdded IS NOT NULL OR m.toolsRemoved IS NOT NULL
         UNION ALL
         -- <skills> holds <skill><name>..</name><description>..</description></skill> items: one "- name: description" line each
         SELECT fn, sid, source_seq, source_offset, 1000, j, 'skill_list',
@@ -820,24 +838,30 @@ static const char *SESSIONS_SQL = R"SQL(
 WITH rl AS MATERIALIZED (
     SELECT * FROM read_session_ledger(src, subagents := subagents)
 ), r AS (
+    -- each record is parsed once, into the fields read below (as in quackie_stack_ev_pi: a path read
+    -- per field held a parse of the whole file per field). record stays text for calls
     SELECT rl.filename AS fn, rl.session_id AS sid, rl.runtime AS rt, rl.source_seq, rl.disposition, rl.record_type,
-           CASE WHEN rl.disposition <> 'invalid' THEN rl.record::JSON END AS j
+           rl.record,
+           CASE WHEN rl.disposition <> 'invalid'
+                THEN json_transform(rl.record, '{"name": "VARCHAR", "customTitle": "VARCHAR", "agentName": "VARCHAR",
+                         "aiTitle": "VARCHAR", "parentSession": "VARCHAR", "created_at": "VARCHAR",
+                         "timestamp": "VARCHAR", "cwd": "VARCHAR", "gitBranch": "VARCHAR"}') END AS j
     FROM rl
 ), s AS (
     SELECT fn, sid, any_value(rt) AS rt,
            CASE WHEN any_value(rt) = 'pi'
-                THEN arg_max(nullif(trim(j ->> '$.name'), ''), source_seq) FILTER (record_type = 'session_info')
+                THEN arg_max(nullif(trim(j.name), ''), source_seq) FILTER (record_type = 'session_info')
                 ELSE
-           coalesce(arg_max(coalesce(j ->> '$.customTitle', j ->> '$.agentName'), source_seq)
+           coalesce(arg_max(coalesce(j.customTitle, j.agentName), source_seq)
                       FILTER (record_type IN ('custom-title', 'agent-name')),
-                    arg_max(j ->> '$.aiTitle', source_seq) FILTER (record_type = 'ai-title')) END AS title,
+                    arg_max(j.aiTitle, source_seq) FILTER (record_type = 'ai-title')) END AS title,
            -- a pi fork names its parent file in the header
-           arg_min(j ->> '$.parentSession', source_seq) FILTER (rt = 'pi' AND record_type = 'session') AS parent_file,
+           arg_min(j.parentSession, source_seq) FILTER (rt = 'pi' AND record_type = 'session') AS parent_file,
            -- agy steps have created_at, not timestamp
-           min(CASE WHEN rt = 'agy' THEN j ->> '$.created_at' ELSE j ->> '$.timestamp' END) AS started_at,
-           max(CASE WHEN rt = 'agy' THEN j ->> '$.created_at' ELSE j ->> '$.timestamp' END) AS ended_at,
-           arg_min(j ->> '$.cwd', source_seq) AS cwd,
-           arg_max(j ->> '$.gitBranch', source_seq) AS git_branch,
+           min(CASE WHEN rt = 'agy' THEN j.created_at ELSE j.timestamp END) AS started_at,
+           max(CASE WHEN rt = 'agy' THEN j.created_at ELSE j.timestamp END) AS ended_at,
+           arg_min(j.cwd, source_seq) AS cwd,
+           arg_max(j.gitBranch, source_seq) AS git_branch,
            count(*) FILTER (disposition = 'unknown') AS unknown_records,
            count(*) FILTER (disposition = 'invalid') AS invalid_records
     FROM r GROUP BY fn, sid
@@ -850,10 +874,12 @@ WITH rl AS MATERIALIZED (
     WHERE subagents AND ends_with(m.filename, '.meta.json')
 ), calls AS (
     SELECT call_id, min(sid) AS sid FROM (
+        -- only a subagent with a .meta.json file looks its call up: no other input parses the content
         SELECT sid, unnest(list_transform(
-                   list_filter(CAST(j -> '$.message.content' AS JSON[]), lambda p: p ->> '$.type' = 'tool_use'),
+                   list_filter(CAST(record::JSON -> '$.message.content' AS JSON[]), lambda p: p ->> '$.type' = 'tool_use'),
                    lambda p: p ->> '$.id')) AS call_id
-        FROM r WHERE record_type = 'assistant' AND json_type(j, '$.message.content') = 'ARRAY'
+        FROM r WHERE record_type = 'assistant' AND j IS NOT NULL AND EXISTS (SELECT 1 FROM meta)
+                 AND json_type(record, '$.message.content') = 'ARRAY'
     ) GROUP BY call_id
 )
 SELECT s.sid AS session_id, s.rt AS runtime,
