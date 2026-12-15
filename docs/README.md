@@ -40,6 +40,13 @@ LOAD duck_block_utils;
 
 The examples below use the synthetic logs in `test/data/claude/`.
 
+## Recipes
+
+Short, tested tasks with their input and output:
+
+- [Find your expensive or failed agent sessions](recipes/find-expensive-or-failed-sessions.md)
+- [Pull every command that an agent ran](recipes/list-the-commands-an-agent-ran.md)
+
 ## Functions
 
 | Function | One row per | Needs |
