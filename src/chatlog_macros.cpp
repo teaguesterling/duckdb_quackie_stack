@@ -964,8 +964,9 @@ WITH lg AS MATERIALIZED (
     -- records (read_session_pending does not count those of a main file either)
     SELECT l.session_id AS sid, l.filename AS fn, l.source_seq, l.record_type,
            CASE WHEN contains(l.record, '"gitBranch"') THEN regexp_extract(l.record, '"gitBranch"\s*:\s*"([^"]*)"', 1) END AS branch,
-           l.runtime = 'claude-code' AND l.disposition = 'emitted' AND regexp_matches(l.record, '"isSidechain"\s*:\s*true')
-               AND coalesce(l.record::JSON ->> '$.isSidechain' = 'true', false) AS side
+           -- the parse only for a record that is emitted and names isSidechain true: a cut line is not JSON
+           coalesce(CASE WHEN l.runtime = 'claude-code' AND l.disposition = 'emitted' AND regexp_matches(l.record, '"isSidechain"\s*:\s*true')
+                         THEN l.record::JSON ->> '$.isSidechain' = 'true' END, false) AS side
     FROM read_session_ledger(src, subagents := false) l
 ), e AS MATERIALIZED (
     SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
