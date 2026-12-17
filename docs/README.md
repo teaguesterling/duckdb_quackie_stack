@@ -237,7 +237,7 @@ How a column is built:
 | Value | Rule |
 |---|---|
 | `empty` | the file has no events |
-| `error` | the last tool result has an error (`is_error`, or an `error` field in agy), and no user or agent message comes after it |
+| `error` | the last tool result has an error (`is_error`, or an `error` field in agy), and no user or agent message comes after it, and the harness wrote no `[Request interrupted ...]` note after it (the user stopped the call: that is `interrupted`) |
 | `interrupted` | the last tool call has no result after it (`open_call` names its tool), or the last event is a result that no message answers (`open_call` is NULL); no user or agent message comes after it |
 | `waiting_user` | the last event that counts is an agent message |
 | `unanswered` | the last event that counts is a user (or peer) message |

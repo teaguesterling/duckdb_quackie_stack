@@ -945,7 +945,9 @@ WITH e AS MATERIALIZED (
                 THEN coalesce(json_extract_string(x.data, '$.is_error') = 'true'
                               OR json_extract_string(x.data, '$.error') IS NOT NULL, false) END AS is_err,
            CASE WHEN x.kind = 'tool_result' THEN left(x.content, 2000)
-                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000) END AS c
+                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000)
+                -- the start of a harness note: the note [Request interrupted ...] is how the harness records a stop by the user
+                WHEN x.actor = 'harness' AND x.kind = 'message' THEN left(x.content, 40) END AS c
     FROM read_session_events(src, runtime := runtime, subagents := true) x
 ), f AS MATERIALIZED (
     SELECT e.*,
@@ -1017,6 +1019,7 @@ WITH e AS MATERIALIZED (
            arg_max(kind, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
                                       AND NOT (actor = 'harness' AND kind = 'message')) AS last_kind,
            max(seq) FILTER (kind = 'tool_result') AS result_seq,
+           max(seq) FILTER (actor = 'harness' AND kind = 'message' AND starts_with(c, '[Request interrupted')) AS intr_seq,
            arg_max(is_err, seq) FILTER (kind = 'tool_result') AS result_err,
            coalesce(max(seq) FILTER (kind = 'message' AND actor IN ('user', 'agent', 'peer')), 0) AS msg_seq,
            min(t) AS first_t, max(t) AS last_t,
@@ -1063,7 +1066,9 @@ SELECT t.session_id, t.runtime, t.filename AS path,
        coalesce(g.commits, []) AS commits, coalesce(g.prs, []) AS prs,
        coalesce(k.error_calls[1:200], []) AS error_calls, coalesce(k.harness_errors, 0) AS harness_errors,
        CASE WHEN coalesce(m.events, 0) = 0 THEN 'empty'
-            WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq THEN 'error'
+            WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq
+                 -- the user stopped the call (a rejected tool use, a permission denial): not a failure of the session
+                 AND NOT coalesce(m.intr_seq > m.result_seq, false) THEN 'error'
             WHEN o.open_seq > m.msg_seq OR m.last_kind = 'tool_result' THEN 'interrupted'
             WHEN m.last_kind = 'message' AND m.last_actor = 'agent' THEN 'waiting_user'
             WHEN m.last_kind = 'message' AND m.last_actor IN ('user', 'peer') THEN 'unanswered'
