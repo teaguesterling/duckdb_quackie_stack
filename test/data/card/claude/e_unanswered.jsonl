@@ -1,0 +1,3 @@
+{"type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:00Z", "isSidechain": false, "message": {"role": "user", "content": "go"}, "origin": {"kind": "human"}}
+{"type": "assistant", "uuid": "u2", "timestamp": "2026-01-01T00:00:01Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "text", "text": "ready"}], "id": "m2", "model": "m1", "stop_reason": "end_turn"}}
+{"type": "user", "uuid": "u3", "timestamp": "2026-01-01T00:00:02Z", "isSidechain": false, "message": {"role": "user", "content": "and then"}, "origin": {"kind": "human"}}

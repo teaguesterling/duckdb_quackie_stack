@@ -55,12 +55,14 @@ Short, tested tasks with their input and output:
 | `read_session` | duck_block | json, markdown, duck_block_utils |
 | `read_session_list` | session or sub-agent | json |
 | `read_session_pending` | tool call with no result yet | json |
+| `read_session_card` | top-level session, with counts from its events | json |
 | `read_session_records` | line of a file, verbatim | json |
 | `read_session_lines` | line of a file, parsed | json |
 | `read_session_ledger` | line of a file, with its disposition | json |
 
 All functions take `subagents`; the default is `true`, except for `read_session_pending`. `true` also reads the sub-agent logs under
-`<session>/subagents/`. A sub-agent's `session_id` is `<parent session>/<agent file name>`.
+`<session>/subagents/`. A sub-agent's `session_id` is `<parent session>/<agent file name>`. `read_session_card` has no
+`subagents` parameter: it always reads them (see `read_session_card`).
 
 ### read_session_events
 
@@ -169,6 +171,85 @@ message with no tool call and:
 
 In Claude Code logs, `server_tool_use` and the sidechain records of a main file are not counted.
 A row does not say if the tool runs or waits for a permission. opencode is not covered.
+
+### read_session_card
+
+`read_session_card(path, runtime := 'auto')` gives one row per top-level session: what the log says about
+its title, place, time, size, tokens, tools, files, commands, git, errors and ending, from one pass over its
+events. It reads `subagents := true` always: a sub-agent is counted in its parent and has no row of its own.
+A path, or a pattern with no `**` that ends in `.jsonl` (`projects/*/*.jsonl`), also reads the sub-agent logs
+of its sessions, `<path without .jsonl>/subagents/*.jsonl`. A pattern with `**` must reach them itself.
+The sidechain records of a main file (Claude Code) are not events here, as in `read_session_pending`.
+A session id with a `/` is a sub-agent. Claude Code, pi and agy are covered; opencode is not.
+
+```sql
+SELECT session_id, end_state, turns_user, tool_errors, first_request
+FROM read_session_card('test/data/card/claude/rich.jsonl');
+```
+
+```
+session_id  end_state     turns_user  tool_errors  first_request
+rich        waiting_user  1           1            build the thing please
+```
+
+| Group | Columns |
+|---|---|
+| Identity | `session_id, runtime, path` (the file) |
+| Name | `title` (as `read_session_list`), `title_source` (`custom`, `agent_name`, `ai`, `session_info` or `description`), `first_request` (the first text part of the first user message, 200 characters at most). Both go through `quackie_stack_redact` (see below) |
+| Place | `cwd`, `git_branch_first`, `git_branch_last` |
+| Time | `started_at, ended_at, duration_ms`, `active_ms` (the sum of gaps between events that are under 5 minutes) |
+| Size | `turns_user, turns_agent` (messages: a message with several parts counts once), `events` (parts), `compactions, subagents` |
+| Tokens | `tokens_in, tokens_out, tokens_cache_read, tokens_cache_write` (the main file), `tokens_subagents` (input plus output), `models` |
+| Tools | `tool_counts` (a map of tool name to calls), `tool_errors` (results with `is_error`) |
+| Files | `files_read, files_written`: paths, sorted, 200 at most each; `files_more` counts the rest |
+| Commands | `bash_calls`, `command_heads` (a map of first word to calls) |
+| Git | `commits` (`sha7`, `branch`), `prs` (`number`, `repo`) |
+| Errors | `error_calls` (`seq`, `tool`), `harness_errors` |
+| Ending | `end_state`, `last_seq`, `open_call` |
+| Provenance | `complete`: false when the log has a line that is not valid JSON |
+
+No full command, tool output or message text is a column, except `title` and `first_request`. A word of those two
+that looks like a secret becomes `[redacted]`: `NAME=value` (also `--token=value`, after `export` or `env`, and a
+quoted or escaped value; a quote that never closes takes the rest of the text), the value of an `Authorization`
+or API-key header (`:` or `=`; the whole value, to its closing quote or the end of the line) and of `Bearer`, `user:password@` or `:password@` in a URL, the key prefixes of common services (`ghp_`, `AKIA`, `sk-`, `xoxb-`, `eyJ` and
+others), and any word with a run of 28 or more letters, digits and `_+=-` that has both a letter and a digit. The
+other words stay, with one space between them. The rule is by word shape, so it can miss a secret that has no such
+shape, and it can hide a long identifier that has a digit. `quackie_stack_redact(text)` is the same rule as a scalar
+function. `command_heads` keeps the first word of a
+command, after leading `NAME=value` words (a value may be quoted or escaped) and any directory
+(`/usr/bin/git` is `git`). A first word that has anything but letters, digits and `_.+-/` (an equals sign, a
+quote, a backslash, a dollar sign) is `other`, so a secret in an assignment is not kept. So is a first word that
+is shaped like a token (`ghp_...`, `AKIA...`, `sk-ant-...`: the words `quackie_stack_redact` changes). `cd x && git commit` is `cd`.
+
+How a column is built:
+
+- Tools, files, commands, git and errors count the sub-agents too. `error_calls` lists only the main
+  file's failed calls; `tool_errors` counts the sub-agents' as well. Turns, times, tokens and the ending
+  are of the main file. `tokens_*` come from the events, so only Claude Code logs fill them: they are NULL for pi and agy.
+- `files_read` is the `file_path` or `path` of the tools Read; `files_written` is that of Edit, Write,
+  MultiEdit and NotebookEdit (tool names are compared in lower case). agy tools are not mapped: its
+  file columns are empty.
+- `bash_calls` and `command_heads` come from the tools Bash and `run_command`.
+- `commits` is read from the result of a Bash call of `git commit`: the line `[branch sha]`. `prs` is read
+  from the result of `gh pr create` or `gh pr merge`: a `github.com/<owner>/<repo>/pull/<n>` URL. Only the
+  first 2000 characters of a result are searched, and a commit made through another tool is not found.
+- `repo` (the git top-level of `cwd`) is not a column: it needs the disk, not the log. pi and agy logs have no branch: both branch columns are NULL.
+
+`end_state` is the first rule that fits, from the end of the main file:
+
+| Value | Rule |
+|---|---|
+| `unreadable` | no reader recognises the file: it has no JSON object, or no record of a known runtime (`runtime` is NULL). It does not stop the other rows. A file of zero bytes is `empty` |
+| `empty` | the file has no events |
+| `interrupted` | a tool call has no result after it, and no user or agent message comes after the call (`open_call` names the tool of the last such call). This rule is before `error`: an error result that the agent retried, with the retry still open, is `interrupted` |
+| `error` | the last tool result has an error (`is_error`, or an `error` field in agy), and no user or agent message comes after it, and the harness wrote no `[Request interrupted ...]` note after it (the user stopped the call: that is `interrupted`) |
+| `interrupted` | the last event is a result that no message answers (`open_call` is NULL) |
+| `waiting_user` | the last event that counts is an agent message |
+| `unanswered` | the last event that counts is a user (or peer) message |
+| `compacted` | the last event that counts is a compaction summary |
+| `other` | none of these: for example, an API error is the last event, or a pi run that the user aborted |
+
+Thinking, startup records, harness notes and hook errors (a Stop hook that failed after the last reply) do not count as the last event; `harness_errors` counts them. `last_seq` is the `seq` of the last event.
 
 ### read_session_records
 

@@ -13,6 +13,7 @@
 //   read_session_list     one row per document (a session or a sub-agent)
 //   read_session          duck_blocks, built from events (and read_session_list)
 //   read_session_pending  one row per tool call with no result and no later turn end
+//   read_session_card     one row per top-level session: counts, tools, files, commands, git, errors, ending
 //
 // Internal: one front per runtime turns that runtime's records into event rows, and
 // read_session_events adds the shared tail. DuckDB has no private macros, so these are public:
@@ -20,10 +21,14 @@
 //   quackie_stack_ev_claude_code   Claude Code records to event rows
 //   quackie_stack_ev_pi            pi records to event rows
 //   quackie_stack_ev_agy           agy (Antigravity CLI) steps to event rows
+//   quackie_stack_card_events      read_session_events, but a file that no reader can read gives no events and no error
 //   quackie_stack_lines            the lines, with is_pi and rt (the runtime) per file, and ap (the agy
 //                                  result pairing) per line
 //   quackie_stack_cc_disposition   (scalar) the Claude Code disposition of one record
 //   quackie_stack_agy_pair         (scalar) the agy result pairing of the lines of one file
+//   quackie_stack_card_src         (scalar) the paths of read_session_card: each path or pattern that ends in .jsonl and has
+//                                  no ** also gets <path without .jsonl>/subagents/*.jsonl, the sub-agent logs of its sessions
+//   quackie_stack_redact           (scalar) a text with its secret-shaped words replaced by [redacted]
 //   quackie_stack_agy_pair_steps   (C++ scalar, src/agy_pair.cpp) the pairing, from one struct per line
 //
 // opencode is a sqlite database, read live through the sqlite extension by its own entries:
@@ -86,6 +91,34 @@ quackie_stack_agy_pair_steps(list_transform(ls, lambda x: CASE WHEN json_valid(x
     THEN struct_pack(t := x::JSON ->> '$.type', s := x::JSON ->> '$.source', si := x::JSON ->> '$.step_index',
                      nc := coalesce(json_array_length(x::JSON, '$.tool_calls'), 0)::BIGINT,
                      nm := json_extract_string(x::JSON, '$.tool_calls[*].name')) END))
+)SQL";
+
+// The paths that read_session_card reads: the list of its input, and, for each path or pattern that ends in .jsonl and has
+// no **, the sub-agent logs of its sessions. A recursive pattern reaches the sub-agent logs itself. A pattern that matches
+// nothing gives no file, so the added patterns do no harm when a session has no sub-agent.
+static const char *CARD_SRC_SQL = R"SQL((src) AS
+flatten(list_transform(CASE WHEN typeof(src) = 'VARCHAR' THEN [src::VARCHAR] ELSE TRY_CAST(src AS VARCHAR[]) END,
+    lambda p: CASE WHEN contains(p, '**') OR NOT ends_with(p, '.jsonl') THEN [p]
+                   ELSE [p, regexp_replace(p, '\.jsonl$', '/subagents/*.jsonl')] END))
+)SQL";
+
+// The words of a text that look like a secret, replaced by [redacted]; the other words stay, with one space
+// between them. The rule is by word shape, and it fails closed: a quote that never closes takes the rest of
+// the text. The shapes: NAME=value (also --token=value, and after export or env; the value may be quoted or
+// escaped), Authorization and API-key headers (a quoted value to its closing quote, or one or two words: a scheme and a value; it does not
+// run into the next NAME=value or option) and Bearer values,
+// user:password@ or :password@ in a URL, the key prefixes of the common services, and any
+// word with a run of 28 or more letters, digits and _+=- that has both a letter and a digit.
+static const char *REDACT_SQL = R"SQL((s) AS
+array_to_string(list_transform(string_split_regex(trim(
+    regexp_replace(regexp_replace(regexp_replace(regexp_replace(s,
+        '(?i)(?:\bproxy-authorization|\bauthorization|\bx-api-key|\bapi-key|\bx-auth-token)(?:\\*["''])?\s*[:=]\s*(?:\\*"[^"\r\n]*|\\*''[^''\r\n]*|(?:[A-Za-z0-9_.-]+\s+)?(?:\\*["''])+[^\s"''][^"''\r\n]*|[^\s"'']+(?:\s+[^\s"''=-][^\s"''=]*(?:\s|$|["'']))?)|\bbearer\s+(?:\\*["''])?[^\s"'']+', '[redacted]', 'gs'),
+        '-{0,2}[A-Za-z_][A-Za-z0-9_.-]*=(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|''[^'']*(?:''|$)|\\(?:.|$)|[^\s"''\\])*', '[redacted]', 'gs'),
+        '[^\s/:@"'']*:[^\s/@"'']+@[^\s"'']*', '[redacted]', 'g'),
+        '\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|s[kp]-|rk-|AKIA|ASIA|AIza|ya29\.|eyJ)[A-Za-z0-9_.-]{8,}', '[redacted]', 'g')),
+    '\s+'),
+    lambda w: CASE WHEN regexp_matches(w, '[A-Za-z0-9_+=-]{28,}') AND regexp_matches(w, '[0-9]') AND regexp_matches(w, '[A-Za-z]')
+                   THEN '[redacted]' ELSE w END), ' ')
 )SQL";
 
 // The lines, with two per-file columns: is_pi and rt (the runtime). Both are computed once per
@@ -779,7 +812,7 @@ LEFT JOIN usage u ON u.fn = f.fn AND u.mid = f.mid AND u.first_key = f.source_se
 ORDER BY f.fn, f.seq
 )SQL";
 
-static const char *EVENTS_HEAD = R"SQL(
+static const char *EVENTS_HEAD_1 = R"SQL(
 WITH files AS (
     -- the runtime of each file; a file that no reader can read raises, before any event is read
     SELECT r.filename AS fn, any_value(r.runtime) AS rt
@@ -790,7 +823,12 @@ WITH files AS (
                  -- the list names every runtime the check takes: test/sql/detect.test pins it
                  THEN error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)')
                WHEN rt IS NULL
-                 THEN error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy)')
+                 THEN )SQL";
+// a file that no reader can read: an error for read_session_events, and no events, with no error, for read_session_card,
+// which gives that file a row of its own
+static const char *EVENTS_NO_RUNTIME_ERROR = R"SQL(error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy)'))SQL";
+static const char *EVENTS_NO_RUNTIME_SKIP = "true";
+static const char *EVENTS_HEAD_2 = R"SQL(
                WHEN rt NOT IN ('claude-code', 'pi', 'agy')
                  THEN error('quackie_stack: unsupported runtime ' || rt || ' (detected in ' || fn || ')')
                WHEN runtime <> 'auto' AND rt <> runtime
@@ -814,7 +852,10 @@ WITH files AS (
     SELECT error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)') AS fn
     WHERE runtime NOT IN ('auto', 'claude-code', 'pi', 'agy')
 )SQL";
-static const std::string EVENTS_SQL = std::string(EVENTS_HEAD) + EVENTS_TAIL;
+static const std::string EVENTS_SQL =
+    std::string(EVENTS_HEAD_1) + EVENTS_NO_RUNTIME_ERROR + EVENTS_HEAD_2 + EVENTS_TAIL;
+static const std::string CARD_EVENTS_SQL =
+    std::string(EVENTS_HEAD_1) + EVENTS_NO_RUNTIME_SKIP + EVENTS_HEAD_2 + EVENTS_TAIL;
 
 static const char *SESSIONS_SQL = R"SQL(
 WITH rl AS MATERIALIZED (
@@ -906,6 +947,199 @@ WHERE c.kind = 'tool_call' AND NOT c.is_server AND c.call_id <> ''
   AND NOT EXISTS (SELECT 1 FROM e r WHERE r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND r.seq > c.seq)
   AND NOT EXISTS (SELECT 1 FROM ends t WHERE t.fn = c.fn AND t.seq > c.seq)
 ORDER BY c.fn, c.seq
+)SQL";
+
+// A file that no reader recognises (no JSON object, or only unknown records) has a row of its own, with runtime NULL and
+// end_state unreadable; it does not stop the other rows. A file of zero bytes has a row and is empty.
+// One row per top-level session (a session id with no '/'), from one pass over read_session_events, one over
+// read_session_list and one over the ledger of the main files. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
+// parent's columns; its tokens are tokens_subagents; the turns, the times and the ending are of the main file only.
+// The text kept is title, first_request (200 characters) and, per Bash call, the first word of the command. Title and
+// first_request go through quackie_stack_redact: a word that looks like a secret becomes [redacted]. No other command,
+// tool output or message text is a column: e keeps a result's first 2000 characters only to find a commit or a pull
+// request in it, and the first 1000 characters of a user message only to find the first request.
+static const char *CARD_SQL = R"SQL(
+WITH lg AS MATERIALIZED (
+    -- one pass over the ledger of the main files: the names of the title, the first branch, and the sidechain
+    -- records (read_session_pending does not count those of a main file either)
+    SELECT l.session_id AS sid, l.filename AS fn, l.source_seq, l.record_type,
+           CASE WHEN contains(l.record, '"gitBranch"') THEN regexp_extract(l.record, '"gitBranch"\s*:\s*"([^"]*)"', 1) END AS branch,
+           -- the parse only for a record that is emitted and names isSidechain true: a cut line is not JSON
+           coalesce(CASE WHEN l.runtime = 'claude-code' AND l.disposition = 'emitted' AND regexp_matches(l.record, '"isSidechain"\s*:\s*true')
+                         THEN l.record::JSON ->> '$.isSidechain' = 'true' END, false) AS side
+    FROM read_session_ledger(src, subagents := false) l
+), e AS MATERIALIZED (
+    SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
+           x.source_seq, x.seq, x.actor, x.kind, x.format, x.tool, x.call_id, x.model,
+           x.tokens_input, x.tokens_output, x.tokens_cache_read, x.tokens_cache_write,
+           try_cast(x.ts AS TIMESTAMP) AS t,
+           -- a hook error (its data names the hook); an API error or a pi abort has no hook
+           CASE WHEN x.kind = 'error' THEN contains(x.data, '"hookName"') END AS is_hook,
+           CASE WHEN x.kind = 'tool_call' THEN x.data::JSON -> '$.input' END AS inp,
+           CASE WHEN x.kind = 'tool_result'
+                THEN coalesce(json_extract_string(x.data, '$.is_error') = 'true'
+                              OR json_extract_string(x.data, '$.error') IS NOT NULL, false) END AS is_err,
+           CASE WHEN x.kind = 'tool_result' THEN left(x.content, 2000)
+                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000)
+                -- the start of a harness note: the note [Request interrupted ...] is how the harness records a stop by the user
+                WHEN x.actor = 'harness' AND x.kind = 'message' THEN left(x.content, 40) END AS c
+    FROM quackie_stack_card_events(quackie_stack_card_src(src), runtime := runtime, subagents := true) x
+    WHERE NOT EXISTS (SELECT 1 FROM lg WHERE lg.side AND lg.fn = x.filename AND lg.source_seq = x.source_seq)
+), f AS MATERIALIZED (
+    SELECT e.*,
+           lower(e.tool) IN ('bash', 'run_command') AS is_bash,
+           CASE WHEN lower(e.tool) = 'read' THEN 'r' WHEN lower(e.tool) IN ('edit', 'write', 'multiedit', 'notebookedit') THEN 'w' END AS fkind,
+           coalesce(e.inp ->> '$.file_path', e.inp ->> '$.path', e.inp ->> '$.notebook_path') AS fpath,
+           trim(e.inp ->> '$.command') AS cmd
+    FROM e
+), cmds AS (
+    SELECT sid, fn, call_id, seq, cmd,
+           -- the first word after the leading NAME=value words (a value may be quoted or escaped; one with $, a backtick or
+           -- a parenthesis is not parsed, so its text stays in w0 and the word is other); w0 is the raw word
+           regexp_extract(regexp_replace(cmd, '^(\w+=(?:"(?:[^"\\$`]|\\.)*"|''[^'']*''|\\.|[^\s"''\\$`()])*\s+)+', '', 's'), '^(\S+)', 1) AS w0,
+           regexp_matches(cmd, '\bgit\s+(-C\s+\S+\s+)?commit\b') AS is_commit,
+           regexp_matches(cmd, '\bgh\s+pr\s+(create|merge)\b') AS is_pr
+    FROM f WHERE is_bash AND kind = 'tool_call' AND cmd IS NOT NULL
+), heads AS (
+    -- a word with an equals sign, a quote, a backslash or a dollar sign (a secret may be in it), or a word that
+    -- quackie_stack_redact changes (a token typed as the command), is 'other', before its directory is dropped
+    SELECT sid, histogram(CASE WHEN regexp_matches(w0, '^[A-Za-z0-9_.+/-]+$') AND quackie_stack_redact(w0) = w0
+                                    AND length(regexp_replace(w0, '^.*/', '')) BETWEEN 1 AND 40
+                               THEN regexp_replace(w0, '^.*/', '') ELSE 'other' END) AS command_heads
+    FROM cmds GROUP BY sid
+), gm AS (
+    SELECT c.sid, c.is_commit, c.is_pr,
+           regexp_extract(r.c, '\[([^\]\s]+)(?: \(root-commit\))? ([0-9a-f]{7,40})\]', ['branch', 'sha']) AS m,
+           regexp_extract(r.c, 'github\.com/([^/\s]+/[^/\s]+)/pull/([0-9]+)', ['repo', 'num']) AS p
+    FROM cmds c
+    JOIN f r ON r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND NOT r.is_err
+    WHERE c.is_commit OR c.is_pr
+), gits AS (
+    SELECT sid,
+           list(DISTINCT {'sha7': left(m.sha, 7), 'branch': m.branch}) FILTER (is_commit AND m.sha <> '') AS commits,
+           list(DISTINCT {'number': try_cast(p.num AS BIGINT), 'repo': p.repo}) FILTER (is_pr AND p.num <> '') AS prs
+    FROM gm GROUP BY sid
+), files AS (
+    SELECT sid,
+           list(DISTINCT fpath ORDER BY fpath) FILTER (fkind = 'r' AND fpath IS NOT NULL) AS rd,
+           list(DISTINCT fpath ORDER BY fpath) FILTER (fkind = 'w' AND fpath IS NOT NULL) AS wr
+    FROM f WHERE kind = 'tool_call' GROUP BY sid
+), tools AS (
+    SELECT sid, histogram(tool) FILTER (kind = 'tool_call' AND tool IS NOT NULL) AS tool_counts,
+           count(*) FILTER (kind = 'tool_result' AND is_err) AS tool_errors,
+           count(*) FILTER (kind = 'error') AS harness_errors,
+           count(*) FILTER (is_bash AND kind = 'tool_call') AS bash_calls,
+           list({'seq': seq, 'tool': tool} ORDER BY seq) FILTER (kind = 'tool_result' AND is_err AND NOT is_sub) AS error_calls
+    FROM f GROUP BY sid
+), gaps AS (
+    SELECT sid, epoch_ms(t) - epoch_ms(lag(t) OVER (PARTITION BY fn ORDER BY seq)) AS gap
+    FROM f WHERE NOT is_sub AND t IS NOT NULL
+), act AS (
+    SELECT sid, sum(gap) FILTER (gap >= 0 AND gap < 300000) AS active_ms FROM gaps GROUP BY sid
+), opn AS (
+    -- the last call of the main file that no later result answers
+    SELECT c.sid, max(c.seq) AS open_seq, arg_max(c.tool, c.seq) AS open_tool
+    FROM f c
+    WHERE c.kind = 'tool_call' AND NOT c.is_sub AND c.call_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM f r WHERE r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND r.seq > c.seq)
+    GROUP BY c.sid
+), main AS (
+    SELECT sid, count(*) AS events,
+           -- a message is a line of the log; an event is a part of it (a text, an image)
+           count(DISTINCT source_seq) FILTER (actor = 'user' AND kind = 'message') AS turns_user,
+           count(DISTINCT source_seq) FILTER (actor = 'agent' AND kind = 'message') AS turns_agent,
+           count(*) FILTER (kind = 'compaction') AS compactions,
+           max(seq) AS last_seq,
+           -- the last event that says how the log ended: not thinking, startup records, harness notes or hook errors
+           arg_max(actor, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
+                                       AND NOT (actor = 'harness' AND kind = 'message') AND NOT coalesce(is_hook, false)) AS last_actor,
+           arg_max(kind, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
+                                      AND NOT (actor = 'harness' AND kind = 'message') AND NOT coalesce(is_hook, false)) AS last_kind,
+           max(seq) FILTER (kind = 'tool_result') AS result_seq,
+           max(seq) FILTER (actor = 'harness' AND kind = 'message' AND starts_with(c, '[Request interrupted')) AS intr_seq,
+           arg_max(is_err, seq) FILTER (kind = 'tool_result') AS result_err,
+           coalesce(max(seq) FILTER (kind = 'message' AND actor IN ('user', 'agent', 'peer')), 0) AS msg_seq,
+           min(t) AS first_t, max(t) AS last_t,
+           sum(tokens_input) AS tokens_in, sum(tokens_output) AS tokens_out,
+           sum(tokens_cache_read) AS tokens_cache_read, sum(tokens_cache_write) AS tokens_cache_write,
+           list(DISTINCT model ORDER BY model) FILTER (model IS NOT NULL) AS models,
+           -- the first text part: format json is an image or another part that is not text
+           arg_min(c, seq) FILTER (actor = 'user' AND kind = 'message' AND format IS DISTINCT FROM 'json'
+                                   AND trim(coalesce(c, '')) <> '') AS first_request
+    FROM f WHERE NOT is_sub GROUP BY sid
+), subs AS (
+    SELECT sid, sum(coalesce(tokens_input, 0) + coalesce(tokens_output, 0)) AS tokens_subagents
+    FROM f WHERE is_sub GROUP BY sid
+), named AS (
+    -- how read_session_list found the title, and the branch of the first record that has one
+    SELECT l.sid,
+           arg_max(l.record_type, l.source_seq) FILTER (l.record_type IN ('custom-title', 'agent-name')) AS last_name,
+           count(*) FILTER (l.record_type = 'ai-title') > 0 AS has_ai,
+           count(*) FILTER (l.record_type = 'session_info') > 0 AS has_info,
+           arg_min(l.branch, l.source_seq) FILTER (l.branch IS NOT NULL) AS branch_first
+    FROM lg l GROUP BY l.sid
+), sl AS MATERIALIZED (
+    -- read once: the sessions, and the count of the sub-agents of each
+    SELECT * FROM read_session_list(quackie_stack_card_src(src), subagents := true)
+), top AS (
+    SELECT l.*, coalesce(c.n, 0) AS subagents, false AS zero_file
+    FROM sl l
+    LEFT JOIN (SELECT split_part(session_id, '/', 1) AS sid, count(*) AS n FROM sl WHERE contains(session_id, '/') GROUP BY 1) c
+           ON c.sid = l.session_id
+    WHERE NOT contains(l.session_id, '/')
+    UNION ALL BY NAME
+    -- a file of zero bytes has no line, so the list has no row for it
+    SELECT parse_filename(z.filename, true) AS session_id, 0 AS subagents, 0 AS unknown_records, 0 AS invalid_records,
+           true AS zero_file, z.filename
+    FROM read_text(quackie_stack_card_src(src)) z
+    WHERE z.size = 0 AND NOT contains(z.filename, '/subagents/')
+)
+SELECT t.session_id, t.runtime, t.filename AS path,
+       quackie_stack_redact(t.title) AS title,
+       CASE WHEN t.title IS NULL THEN NULL
+            WHEN n.last_name = 'custom-title' THEN 'custom' WHEN n.last_name = 'agent-name' THEN 'agent_name'
+            WHEN n.has_ai THEN 'ai' WHEN n.has_info THEN 'session_info' ELSE 'description' END AS title_source,
+       t.cwd, nullif(n.branch_first, '') AS git_branch_first, t.git_branch AS git_branch_last,
+       t.started_at, t.ended_at,
+       epoch_ms(try_cast(t.ended_at AS TIMESTAMP)) - epoch_ms(try_cast(t.started_at AS TIMESTAMP)) AS duration_ms,
+       a.active_ms,
+       coalesce(m.turns_user, 0) AS turns_user, coalesce(m.turns_agent, 0) AS turns_agent,
+       coalesce(m.events, 0) AS events, coalesce(m.compactions, 0) AS compactions, t.subagents,
+       m.tokens_in, m.tokens_out, m.tokens_cache_read, m.tokens_cache_write, coalesce(s.tokens_subagents, 0) AS tokens_subagents,
+       coalesce(m.models, []) AS models,
+       coalesce(k.tool_counts, MAP {}) AS tool_counts, coalesce(k.tool_errors, 0) AS tool_errors,
+       coalesce(fi.rd[1:200], []) AS files_read, coalesce(fi.wr[1:200], []) AS files_written,
+       greatest(len(coalesce(fi.rd, [])) - 200, 0) + greatest(len(coalesce(fi.wr, [])) - 200, 0) AS files_more,
+       coalesce(k.bash_calls, 0) AS bash_calls, coalesce(h.command_heads, MAP {}) AS command_heads,
+       coalesce(g.commits, []) AS commits, coalesce(g.prs, []) AS prs,
+       coalesce(k.error_calls[1:200], []) AS error_calls, coalesce(k.harness_errors, 0) AS harness_errors,
+       CASE -- no reader recognises the file (the runtime is NULL): the other columns of its row are empty
+            WHEN t.runtime IS NULL AND NOT t.zero_file THEN 'unreadable'
+            WHEN coalesce(m.events, 0) = 0 THEN 'empty'
+            -- before error: a call that is open after an error result (a retry) is the state of the log
+            WHEN o.open_seq > m.msg_seq THEN 'interrupted'
+            WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq
+                 -- the user stopped the call (a rejected tool use, a permission denial): not a failure of the session
+                 AND NOT coalesce(m.intr_seq > m.result_seq, false) THEN 'error'
+            WHEN m.last_kind = 'tool_result' THEN 'interrupted'
+            WHEN m.last_kind = 'message' AND m.last_actor = 'agent' THEN 'waiting_user'
+            WHEN m.last_kind = 'message' AND m.last_actor IN ('user', 'peer') THEN 'unanswered'
+            WHEN m.last_kind = 'compaction' THEN 'compacted'
+            ELSE 'other' END AS end_state,
+       m.last_seq, CASE WHEN o.open_seq > m.msg_seq THEN o.open_tool END AS open_call,
+       left(quackie_stack_redact(m.first_request), 200) AS first_request,
+       t.invalid_records = 0 AS complete
+FROM top t
+LEFT JOIN main m ON m.sid = t.session_id
+LEFT JOIN subs s ON s.sid = t.session_id
+LEFT JOIN tools k ON k.sid = t.session_id
+LEFT JOIN files fi ON fi.sid = t.session_id
+LEFT JOIN heads h ON h.sid = t.session_id
+LEFT JOIN gits g ON g.sid = t.session_id
+LEFT JOIN act a ON a.sid = t.session_id
+LEFT JOIN opn o ON o.sid = t.session_id
+LEFT JOIN named n ON n.sid = t.session_id
+ORDER BY t.filename
 )SQL";
 
 // read_session and read_opencode_session: one text in three parts, joined around the two entries it reads
@@ -1330,6 +1564,8 @@ ORDER BY s.fn
 static const DefaultMacro CHATLOG_SCALAR_MACROS[] = {
     {DEFAULT_SCHEMA, "quackie_stack_cc_disposition", CC_DISPOSITION_SQL},
     {DEFAULT_SCHEMA, "quackie_stack_agy_pair", AGY_PAIR_SQL},
+    {DEFAULT_SCHEMA, "quackie_stack_redact", REDACT_SQL},
+    {DEFAULT_SCHEMA, "quackie_stack_card_src", CARD_SRC_SQL},
 };
 
 static const DefaultTableMacro CHATLOG_MACROS[] = {
@@ -1370,11 +1606,17 @@ static const DefaultTableMacro CHATLOG_MACROS[] = {
      {{"runtime", "'auto'"}, {"subagents", "true"}, {nullptr, nullptr}},
      EVENTS_SQL.c_str()},
     {DEFAULT_SCHEMA,
+     "quackie_stack_card_events",
+     {"src", nullptr},
+     {{"runtime", "'auto'"}, {"subagents", "true"}, {nullptr, nullptr}},
+     CARD_EVENTS_SQL.c_str()},
+    {DEFAULT_SCHEMA,
      "read_session_pending",
      {"src", nullptr},
      {{"runtime", "'auto'"}, {"subagents", "false"}, {nullptr, nullptr}},
      PENDING_SQL},
     {DEFAULT_SCHEMA, "read_session_list", {"src", nullptr}, {{"subagents", "true"}, {nullptr, nullptr}}, SESSIONS_SQL},
+    {DEFAULT_SCHEMA, "read_session_card", {"src", nullptr}, {{"runtime", "'auto'"}, {nullptr, nullptr}}, CARD_SQL},
     {DEFAULT_SCHEMA,
      "read_session",
      {"src", nullptr},
