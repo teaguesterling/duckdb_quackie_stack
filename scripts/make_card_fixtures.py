@@ -187,6 +187,12 @@ REDACT = [
     '{"Authorization": "Bearer FAKEjson1"}',
     'Authorization=FAKEeq1 was sent',
     'curl -H "X-Api-Key: FAKEhdr1" https://host',
+    # a scheme with a digit or an underscore, a quoted value after the scheme, an escaped quote in a JSON header
+    'Authorization: Bearer2 FAKEkey4 was sent',
+    'Authorization: Foo_Bar FAKEund1 was sent',
+    'Authorization: Bearer "FAKEshort1" was sent',
+    "Authorization: Basic 'FAKEshort2' was sent",
+    '{\\"Authorization\\": \\"Bearer FAKEesc3\\"}',
 ]
 for k, msg in enumerate(REDACT):
     N[0] = 0
