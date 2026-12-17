@@ -25,6 +25,7 @@
 //                                  result pairing) per line
 //   quackie_stack_cc_disposition   (scalar) the Claude Code disposition of one record
 //   quackie_stack_agy_pair         (scalar) the agy result pairing of the lines of one file
+//   quackie_stack_redact           (scalar) a text with its secret-shaped words replaced by [redacted]
 //   quackie_stack_agy_pair_steps   (C++ scalar, src/agy_pair.cpp) the pairing, from one struct per line
 //
 // opencode is a sqlite database, read live through the sqlite extension by its own entries:
@@ -87,6 +88,23 @@ quackie_stack_agy_pair_steps(list_transform(ls, lambda x: CASE WHEN json_valid(x
     THEN struct_pack(t := x::JSON ->> '$.type', s := x::JSON ->> '$.source', si := x::JSON ->> '$.step_index',
                      nc := coalesce(json_array_length(x::JSON, '$.tool_calls'), 0)::BIGINT,
                      nm := json_extract_string(x::JSON, '$.tool_calls[*].name')) END))
+)SQL";
+
+// The words of a text that look like a secret, replaced by [redacted]; the other words stay, with one space
+// between them. The rule is by word shape, and it fails closed: a quote that never closes takes the rest of
+// the text. The shapes: NAME=value (also --token=value, and after export or env; the value may be quoted),
+// Authorization: and Bearer values, user:password@ in a URL, the key prefixes of the common services, and any
+// word with a run of 28 or more letters, digits and _+=- that has both a letter and a digit.
+static const char *REDACT_SQL = R"SQL((s) AS
+array_to_string(list_transform(string_split_regex(trim(
+    regexp_replace(regexp_replace(regexp_replace(regexp_replace(s,
+        '-{0,2}[A-Za-z_][A-Za-z0-9_.-]*=(?:"[^"]*(?:"|$)|''[^'']*(?:''|$)|[^\s"''])*', '[redacted]', 'g'),
+        '(?i)(?:\bauthorization\s*:\s*(?:(?:bearer|basic|token|digest)\s+)?|\bbearer\s+)["'']?[^\s"'']+', '[redacted]', 'g'),
+        '[^\s/:@"'']+:[^\s/@"'']+@[^\s"'']*', '[redacted]', 'g'),
+        '\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|s[kp]-|rk-|AKIA|ASIA|AIza|ya29\.|eyJ)[A-Za-z0-9_.-]{8,}', '[redacted]', 'g')),
+    '\s+'),
+    lambda w: CASE WHEN regexp_matches(w, '[A-Za-z0-9_+=-]{28,}') AND regexp_matches(w, '[0-9]') AND regexp_matches(w, '[A-Za-z]')
+                   THEN '[redacted]' ELSE w END), ' ')
 )SQL";
 
 // The lines, with two per-file columns: is_pi and rt (the runtime). Both are computed once per
@@ -912,9 +930,10 @@ ORDER BY c.fn, c.seq
 // One row per top-level session (a session id with no '/'), from one pass over read_session_events and one over
 // read_session_list. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
 // parent's columns; its tokens are tokens_subagents; the turns, the times and the ending are of the main file only.
-// The text kept is title, first_request (200 characters) and, per Bash call, the first word of the command. No full
-// command, tool output or message text is a column: e keeps a result's first 2000 characters only to find a commit
-// or a pull request in it.
+// The text kept is title, first_request (200 characters) and, per Bash call, the first word of the command. Title and
+// first_request go through quackie_stack_redact: a word that looks like a secret becomes [redacted]. No other command,
+// tool output or message text is a column: e keeps a result's first 2000 characters only to find a commit or a pull
+// request in it, and the first 1000 characters of a user message only to find the first request.
 static const char *CARD_SQL = R"SQL(
 WITH e AS MATERIALIZED (
     SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
@@ -926,7 +945,7 @@ WITH e AS MATERIALIZED (
                 THEN coalesce(json_extract_string(x.data, '$.is_error') = 'true'
                               OR json_extract_string(x.data, '$.error') IS NOT NULL, false) END AS is_err,
            CASE WHEN x.kind = 'tool_result' THEN left(x.content, 2000)
-                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 200) END AS c
+                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000) END AS c
     FROM read_session_events(src, runtime := runtime, subagents := true) x
 ), f AS MATERIALIZED (
     SELECT e.*,
@@ -1024,7 +1043,7 @@ WITH e AS MATERIALIZED (
     WHERE NOT contains(l.session_id, '/')
 )
 SELECT t.session_id, t.runtime, t.filename AS path,
-       t.title,
+       quackie_stack_redact(t.title) AS title,
        CASE WHEN t.title IS NULL THEN NULL
             WHEN n.last_name = 'custom-title' THEN 'custom' WHEN n.last_name = 'agent-name' THEN 'agent_name'
             WHEN n.has_ai THEN 'ai' WHEN n.has_info THEN 'session_info' ELSE 'description' END AS title_source,
@@ -1050,7 +1069,7 @@ SELECT t.session_id, t.runtime, t.filename AS path,
             WHEN m.last_kind = 'compaction' THEN 'compacted'
             ELSE 'other' END AS end_state,
        m.last_seq, CASE WHEN o.open_seq > m.msg_seq THEN o.open_tool END AS open_call,
-       left(m.first_request, 200) AS first_request,
+       left(quackie_stack_redact(m.first_request), 200) AS first_request,
        t.invalid_records = 0 AS complete
 FROM top t
 LEFT JOIN main m ON m.sid = t.session_id
@@ -1487,6 +1506,7 @@ ORDER BY s.fn
 static const DefaultMacro CHATLOG_SCALAR_MACROS[] = {
     {DEFAULT_SCHEMA, "quackie_stack_cc_disposition", CC_DISPOSITION_SQL},
     {DEFAULT_SCHEMA, "quackie_stack_agy_pair", AGY_PAIR_SQL},
+    {DEFAULT_SCHEMA, "quackie_stack_redact", REDACT_SQL},
 };
 
 static const DefaultTableMacro CHATLOG_MACROS[] = {

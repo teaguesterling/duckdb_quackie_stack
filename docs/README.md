@@ -192,7 +192,7 @@ rich        waiting_user  1           1            build the thing please
 | Group | Columns |
 |---|---|
 | Identity | `session_id, runtime, path` (the file) |
-| Name | `title` (as `read_session_list`), `title_source` (`custom`, `agent_name`, `ai`, `session_info` or `description`), `first_request` (the first user message, 200 characters at most) |
+| Name | `title` (as `read_session_list`), `title_source` (`custom`, `agent_name`, `ai`, `session_info` or `description`), `first_request` (the first user message, 200 characters at most). Both go through `quackie_stack_redact` (see below) |
 | Place | `cwd`, `git_branch_first`, `git_branch_last` |
 | Time | `started_at, ended_at, duration_ms`, `active_ms` (the sum of gaps between events that are under 5 minutes) |
 | Size | `turns_user, turns_agent, events, compactions, subagents` |
@@ -205,7 +205,14 @@ rich        waiting_user  1           1            build the thing please
 | Ending | `end_state`, `last_seq`, `open_call` |
 | Provenance | `complete`: false when the log has a line that is not valid JSON |
 
-No full command, tool output or message text is a column. `command_heads` keeps the first word of a
+No full command, tool output or message text is a column, except `title` and `first_request`. A word of those two
+that looks like a secret becomes `[redacted]`: `NAME=value` (also `--token=value`, after `export` or `env`, and a
+quoted value; a quote that never closes takes the rest of the text), `Authorization:` and `Bearer` values,
+`user:password@` in a URL, the key prefixes of common services (`ghp_`, `AKIA`, `sk-`, `xoxb-`, `eyJ` and
+others), and any word with a run of 28 or more letters, digits and `_+=-` that has both a letter and a digit. The
+other words stay, with one space between them. The rule is by word shape, so it can miss a secret that has no such
+shape, and it can hide a long identifier that has a digit. `quackie_stack_redact(text)` is the same rule as a scalar
+function. `command_heads` keeps the first word of a
 command, after leading `NAME=value` words (a value may be quoted or escaped) and any directory
 (`/usr/bin/git` is `git`). A first word that has anything but letters, digits and `_.+-/` (an equals sign, a
 quote, a backslash, a dollar sign) is `other`, so a secret in an assignment is not kept. `cd x && git commit` is `cd`.
