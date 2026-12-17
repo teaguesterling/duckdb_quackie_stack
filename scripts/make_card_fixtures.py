@@ -178,6 +178,15 @@ REDACT = [
     'slack xoxb-FAKE-0123456789 ok',
     'jwt eyJFAKE0123456789.abc ok',
     'a long word FAKE0123456789abcdefghijklmnopqrstuvwxyz ok',
+    # a value with an escape, a URL password with no user name, other forms of a header
+    'TOKEN=a\\ FAKEescaped b deploy',
+    'TOKEN="a \\" FAKEesc2 b" deploy',
+    'deploy TOKEN=FAKEtrail\\',
+    'redis://:FAKEpw@host/0 is the cache',
+    'Authorization: ApiKey FAKEkey123 was sent',
+    '{"Authorization": "Bearer FAKEjson1"}',
+    'Authorization=FAKEeq1 was sent',
+    'curl -H "X-Api-Key: FAKEhdr1" https://host',
 ]
 for k, msg in enumerate(REDACT):
     N[0] = 0
