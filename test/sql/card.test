@@ -251,3 +251,9 @@ SELECT count(*) FROM read_session_card('test/data/card/claude/x_heads_token.json
 ----
 0
 
+# a tool the user rejected: the harness note that follows the error result says the user stopped it
+query TTIT
+SELECT session_id, end_state, last_seq, open_call FROM read_session_card('test/data/card/claude/x_reject.jsonl');
+----
+x_reject	interrupted	4	NULL
+

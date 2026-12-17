@@ -196,3 +196,8 @@ for k, cmd in enumerate(['ghp_FAKEtoken123 x', 'AKIAFAKEFAKEFAKE12 x', './deploy
     hr += [cc('assistant', use('t%d' % k, 'Bash', command=cmd), 1 + 2 * k), cc('user', res('t%d' % k), 2 + 2 * k)]
 cw('x_heads_token', hr + [cc('assistant', txt('ok'), 99, 'end_turn')])
 
+# end states the five rules mislabel
+N[0] = 0
+cw('x_reject', [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='rm x'), 1),
+                cc('user', res('c1', "The user doesn't want to proceed with this tool use.", True), 2),
+                cc('user', txt('[Request interrupted by user for tool use]'), 3)])
