@@ -1068,10 +1068,12 @@ SELECT t.session_id, t.runtime, t.filename AS path,
        coalesce(g.commits, []) AS commits, coalesce(g.prs, []) AS prs,
        coalesce(k.error_calls[1:200], []) AS error_calls, coalesce(k.harness_errors, 0) AS harness_errors,
        CASE WHEN coalesce(m.events, 0) = 0 THEN 'empty'
+            -- before error: a call that is open after an error result (a retry) is the state of the log
+            WHEN o.open_seq > m.msg_seq THEN 'interrupted'
             WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq
                  -- the user stopped the call (a rejected tool use, a permission denial): not a failure of the session
                  AND NOT coalesce(m.intr_seq > m.result_seq, false) THEN 'error'
-            WHEN o.open_seq > m.msg_seq OR m.last_kind = 'tool_result' THEN 'interrupted'
+            WHEN m.last_kind = 'tool_result' THEN 'interrupted'
             WHEN m.last_kind = 'message' AND m.last_actor = 'agent' THEN 'waiting_user'
             WHEN m.last_kind = 'message' AND m.last_actor IN ('user', 'peer') THEN 'unanswered'
             WHEN m.last_kind = 'compaction' THEN 'compacted'
