@@ -1,0 +1,202 @@
+# name: test/sql/card.test
+# description: read_session_card: one row per top-level session, with the columns that come from the log
+# group: [sql]
+
+require quackie_stack
+
+require json
+
+# every runtime returns the same columns, in the same order and types
+query I
+SELECT (SELECT list([column_name, column_type]) FROM (DESCRIBE SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl')))
+     = (SELECT list([column_name, column_type]) FROM (DESCRIBE SELECT * FROM read_session_card('test/data/card/pi/rich.jsonl')))
+   AND (SELECT list([column_name, column_type]) FROM (DESCRIBE SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl')))
+     = (SELECT list([column_name, column_type]) FROM (DESCRIBE SELECT * FROM read_session_card('test/data/card/agy/brain/agy_rich/.system_generated/logs/transcript.jsonl')));
+----
+true
+
+# the column names, in order
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl'));
+----
+session_id,runtime,path,title,title_source,cwd,git_branch_first,git_branch_last,started_at,ended_at,duration_ms,active_ms,turns_user,turns_agent,events,compactions,subagents,tokens_in,tokens_out,tokens_cache_read,tokens_cache_write,tokens_subagents,models,tool_counts,tool_errors,files_read,files_written,files_more,bash_calls,command_heads,commits,prs,error_calls,harness_errors,end_state,last_seq,open_call,first_request,complete
+
+# a glob of the three runtimes gives one row per session
+query TT
+SELECT runtime, count(*) FROM read_session_card(['test/data/card/claude/rich.jsonl', 'test/data/card/pi/rich.jsonl',
+       'test/data/card/agy/brain/agy_rich/.system_generated/logs/transcript.jsonl']) GROUP BY runtime ORDER BY runtime;
+----
+agy	1
+claude-code	1
+pi	1
+
+# identity, name, place and the first request
+query TTTTTTTTT
+SELECT session_id, runtime, regexp_extract(path, '[^/]+$'), title, title_source, cwd, git_branch_first, git_branch_last, first_request
+FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+rich	claude-code	rich.jsonl	Rich fixture	ai	/w	main	feat/x	build the thing please
+
+# title_source says which record gave the title: a name set by the user wins over the machine title
+query TTT
+SELECT session_id, title, title_source FROM read_session_card(['test/data/card/claude/titled.jsonl', 'test/data/card/pi/titled.jsonl', 'test/data/card/claude/e_waiting.jsonl']) ORDER BY session_id;
+----
+e_waiting	NULL	NULL
+pi_titled	Named in pi	session_info
+titled	Named by user	custom
+
+# time: duration is the span of the log; active time leaves out a gap over 5 minutes (929 s here)
+query TTII
+SELECT started_at, ended_at, duration_ms, active_ms FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+2026-01-01T00:00:00Z	2026-01-01T00:16:40Z	1000000	71000
+
+# size
+query IIIIII
+SELECT turns_user, turns_agent, events, compactions, subagents, last_seq FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+1	1	16	0	0	16
+
+# tokens and models
+query IIIIIT
+SELECT tokens_in, tokens_out, tokens_cache_read, tokens_cache_write, tokens_subagents, models FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+300	30	5	7	0	[m1]
+
+# tools: counts per tool name, and the results with is_error
+query TI
+SELECT list_sort(map_entries(tool_counts))::VARCHAR, tool_errors FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+[{'key': Bash, 'value': 4}, {'key': Edit, 'value': 1}, {'key': Read, 'value': 1}, {'key': Write, 'value': 1}]	1
+
+# files: paths, deduplicated and sorted
+query TTI
+SELECT files_read, files_written, files_more FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+[/w/a.py]	[/w/a.py, /w/b.py]	0
+
+# files are capped at 200 each, and files_more counts the rest
+query IITI
+SELECT len(files_read), files_more, files_read[200], files_written FROM read_session_card('test/data/card/claude/manyfiles.jsonl');
+----
+200	5	/w/f199.txt	[]
+
+# commands: a count, and the first word of each command, after leading NAME=value words and any path
+query IT
+SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+4	[{'key': gh, 'value': 1}, {'key': git, 'value': 1}, {'key': ls, 'value': 1}, {'key': pytest, 'value': 1}]
+
+# git: the commit from the result of git commit, the pull request from the result of gh pr create
+query TT
+SELECT commits, prs FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+[{'sha7': 0123456, 'branch': feat/x}]	[{'number': 7, 'repo': octo/repo}]
+
+# errors: the failed call (event seq and tool), and no harness error
+query TI
+SELECT error_calls, harness_errors FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+[{'seq': 15, 'tool': Bash}]	0
+
+# ending, and complete
+query TITT
+SELECT end_state, last_seq, open_call, complete FROM read_session_card('test/data/card/claude/rich.jsonl');
+----
+waiting_user	16	NULL	true
+
+# no command text, tool output or message text is a column value: the markers in the fixture's commands and
+# results, and the text of the agent's last message, are in none of them
+query I
+SELECT count(*) FROM read_session_card('test/data/card/claude/rich.jsonl') t
+WHERE to_json(t)::VARCHAR LIKE '%s3cr3t%' OR to_json(t)::VARCHAR LIKE '%msg-marker%' OR to_json(t)::VARCHAR LIKE '%all done%'
+   OR to_json(t)::VARCHAR LIKE '%1 passed%' OR to_json(t)::VARCHAR LIKE '%cannot access%';
+----
+0
+
+# first_request is capped at 200 characters
+query I
+SELECT length(first_request) FROM read_session_card('test/data/card/claude/longreq.jsonl');
+----
+200
+
+# a sub-agent is counted in its parent: its files, its tokens and the count, not its turns or events
+query ITTII
+SELECT subagents, files_read, tool_counts, tokens_subagents, events FROM read_session_card('test/data/card/claude/**/*.jsonl') WHERE session_id = 'with_sub';
+----
+1	[/w/m.py, /w/s.py]	{Read=2}	55	4
+
+# the sub-agent has no row of its own
+query I
+SELECT count(*) FROM read_session_card('test/data/card/claude/**/*.jsonl') WHERE session_id LIKE 'with_sub%';
+----
+1
+
+# end_state, in the order of the rules: error, interrupted, waiting_user, unanswered, compacted, empty
+query TTIT
+SELECT session_id, end_state, last_seq, open_call FROM read_session_card('test/data/card/claude/e_*.jsonl') ORDER BY session_id;
+----
+e_compacted	compacted	3	NULL
+e_crashed_closed	waiting_user	3	NULL
+e_empty	empty	NULL	NULL
+e_error	error	3	NULL
+e_error_answered	waiting_user	4	NULL
+e_interrupted	interrupted	2	Bash
+e_result_last	interrupted	3	NULL
+e_unanswered	unanswered	3	NULL
+e_waiting	waiting_user	2	NULL
+
+query TIII
+SELECT end_state, events, turns_user, tool_errors FROM read_session_card('test/data/card/claude/e_empty.jsonl');
+----
+empty	0	0	0
+
+query TTI
+SELECT session_id, end_state, last_seq FROM read_session_card('test/data/card/pi/e_*.jsonl') ORDER BY session_id;
+----
+pi_e_compacted	compacted	3
+pi_e_empty	empty	NULL
+pi_e_error	error	3
+pi_e_interrupted	interrupted	2
+pi_e_other	other	2
+pi_e_unanswered	unanswered	3
+pi_e_waiting	waiting_user	2
+
+query TTIT
+SELECT session_id, end_state, last_seq, open_call FROM read_session_card('test/data/card/pi/e_interrupted.jsonl');
+----
+pi_e_interrupted	interrupted	2	bash
+
+query TTI
+SELECT session_id, end_state, last_seq FROM read_session_card('test/data/card/agy/brain/*/.system_generated/logs/transcript.jsonl') WHERE session_id <> 'agy_rich' ORDER BY session_id;
+----
+agy_e_compacted	compacted	3
+agy_e_error	error	3
+agy_e_interrupted	interrupted	2
+agy_e_unanswered	unanswered	3
+agy_e_waiting	waiting_user	2
+
+# pi: the same columns from a pi log (its tool names are lower case, its paths are in path)
+query TTTTITTTI
+SELECT session_id, files_read, files_written, commits, bash_calls, list_sort(map_entries(command_heads))::VARCHAR,
+       list_sort(map_entries(tool_counts))::VARCHAR, error_calls, tool_errors
+FROM read_session_card('test/data/card/pi/rich.jsonl');
+----
+pi_rich	[/w/a.py]	[/w/b.py]	[{'sha7': 89abcde, 'branch': main}]	2	[{'key': git, 'value': 1}, {'key': ls, 'value': 1}]	[{'key': bash, 'value': 2}, {'key': read, 'value': 1}, {'key': write, 'value': 1}]	[{'seq': 9, 'tool': bash}]	1
+
+query TIIIIT
+SELECT started_at, duration_ms, active_ms, events, turns_user, end_state FROM read_session_card('test/data/card/pi/rich.jsonl');
+----
+2026-01-01T00:00:10Z	90000	90000	10	1	waiting_user
+
+# agy: a call, its result and a commit in it
+query TTIIITT
+SELECT session_id, started_at, duration_ms, active_ms, events, bash_calls, commits FROM read_session_card('test/data/card/agy/brain/agy_rich/.system_generated/logs/transcript.jsonl');
+----
+agy_rich	2026-01-01T00:00:00Z	30000	30000	4	1	[{'sha7': 4567890, 'branch': main}]
+
+# runtime is checked as in read_session_events
+statement error
+SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl', runtime := 'pi');
+----
+unsupported runtime

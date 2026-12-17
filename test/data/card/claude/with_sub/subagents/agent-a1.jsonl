@@ -1,0 +1,4 @@
+{"type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:01Z", "isSidechain": true, "message": {"role": "user", "content": "task"}}
+{"type": "assistant", "uuid": "u2", "timestamp": "2026-01-01T00:00:02Z", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "s1", "name": "Read", "input": {"file_path": "/w/s.py"}}], "id": "m2", "model": "m1", "stop_reason": "tool_use", "usage": {"input_tokens": 50, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "user", "uuid": "u3", "timestamp": "2026-01-01T00:00:03Z", "isSidechain": true, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s1", "content": "ok"}]}}
+{"type": "assistant", "uuid": "u4", "timestamp": "2026-01-01T00:00:04Z", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "id": "m4", "model": "m1", "stop_reason": "end_turn"}}

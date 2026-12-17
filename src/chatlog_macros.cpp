@@ -13,6 +13,7 @@
 //   read_session_list     one row per document (a session or a sub-agent)
 //   read_session          duck_blocks, built from events (and read_session_list)
 //   read_session_pending  one row per tool call with no result and no later turn end
+//   read_session_card     one row per top-level session: counts, tools, files, commands, git, errors, ending
 //
 // Internal: one front per runtime turns that runtime's records into event rows, and
 // read_session_events adds the shared tail. DuckDB has no private macros, so these are public:
@@ -908,6 +909,157 @@ WHERE c.kind = 'tool_call' AND NOT c.is_server AND c.call_id <> ''
 ORDER BY c.fn, c.seq
 )SQL";
 
+// One row per top-level session (a session id with no '/'), from one pass over read_session_events and one over
+// read_session_list. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
+// parent's columns; its tokens are tokens_subagents; the turns, the times and the ending are of the main file only.
+// The text kept is title, first_request (200 characters) and, per Bash call, the first word of the command. No full
+// command, tool output or message text is a column: e keeps a result's first 2000 characters only to find a commit
+// or a pull request in it.
+static const char *CARD_SQL = R"SQL(
+WITH e AS MATERIALIZED (
+    SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
+           x.seq, x.actor, x.kind, x.tool, x.call_id, x.model,
+           x.tokens_input, x.tokens_output, x.tokens_cache_read, x.tokens_cache_write,
+           try_cast(x.ts AS TIMESTAMP) AS t,
+           CASE WHEN x.kind = 'tool_call' THEN x.data::JSON -> '$.input' END AS inp,
+           CASE WHEN x.kind = 'tool_result'
+                THEN coalesce(json_extract_string(x.data, '$.is_error') = 'true'
+                              OR json_extract_string(x.data, '$.error') IS NOT NULL, false) END AS is_err,
+           CASE WHEN x.kind = 'tool_result' THEN left(x.content, 2000)
+                WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 200) END AS c
+    FROM read_session_events(src, runtime := runtime, subagents := true) x
+), f AS MATERIALIZED (
+    SELECT e.*,
+           lower(e.tool) IN ('bash', 'run_command') AS is_bash,
+           CASE WHEN lower(e.tool) = 'read' THEN 'r' WHEN lower(e.tool) IN ('edit', 'write', 'multiedit', 'notebookedit') THEN 'w' END AS fkind,
+           coalesce(e.inp ->> '$.file_path', e.inp ->> '$.path', e.inp ->> '$.notebook_path') AS fpath,
+           trim(e.inp ->> '$.command') AS cmd
+    FROM e
+), cmds AS (
+    SELECT sid, fn, call_id, seq, cmd,
+           regexp_replace(regexp_extract(regexp_replace(cmd, '^(\w+=\S*\s+)+', ''), '^(\S+)', 1), '^.*/', '') AS w1,
+           regexp_matches(cmd, '\bgit\s+(-C\s+\S+\s+)?commit\b') AS is_commit,
+           regexp_matches(cmd, '\bgh\s+pr\s+(create|merge)\b') AS is_pr
+    FROM f WHERE is_bash AND kind = 'tool_call' AND cmd IS NOT NULL
+), heads AS (
+    SELECT sid, histogram(CASE WHEN regexp_matches(w1, '^[A-Za-z0-9_.+-]{1,40}$') THEN w1 ELSE 'other' END) AS command_heads
+    FROM cmds GROUP BY sid
+), gm AS (
+    SELECT c.sid, c.is_commit, c.is_pr,
+           regexp_extract(r.c, '\[([^\]\s]+)(?: \(root-commit\))? ([0-9a-f]{7,40})\]', ['branch', 'sha']) AS m,
+           regexp_extract(r.c, 'github\.com/([^/\s]+/[^/\s]+)/pull/([0-9]+)', ['repo', 'num']) AS p
+    FROM cmds c
+    JOIN f r ON r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND NOT r.is_err
+    WHERE c.is_commit OR c.is_pr
+), gits AS (
+    SELECT sid,
+           list(DISTINCT {'sha7': left(m.sha, 7), 'branch': m.branch}) FILTER (is_commit AND m.sha <> '') AS commits,
+           list(DISTINCT {'number': try_cast(p.num AS BIGINT), 'repo': p.repo}) FILTER (is_pr AND p.num <> '') AS prs
+    FROM gm GROUP BY sid
+), files AS (
+    SELECT sid,
+           list(DISTINCT fpath ORDER BY fpath) FILTER (fkind = 'r' AND fpath IS NOT NULL) AS rd,
+           list(DISTINCT fpath ORDER BY fpath) FILTER (fkind = 'w' AND fpath IS NOT NULL) AS wr
+    FROM f WHERE kind = 'tool_call' GROUP BY sid
+), tools AS (
+    SELECT sid, histogram(tool) FILTER (kind = 'tool_call' AND tool IS NOT NULL) AS tool_counts,
+           count(*) FILTER (kind = 'tool_result' AND is_err) AS tool_errors,
+           count(*) FILTER (kind = 'error') AS harness_errors,
+           count(*) FILTER (is_bash AND kind = 'tool_call') AS bash_calls,
+           list({'seq': seq, 'tool': tool} ORDER BY seq) FILTER (kind = 'tool_result' AND is_err AND NOT is_sub) AS error_calls
+    FROM f GROUP BY sid
+), gaps AS (
+    SELECT sid, epoch_ms(t) - epoch_ms(lag(t) OVER (PARTITION BY fn ORDER BY seq)) AS gap
+    FROM f WHERE NOT is_sub AND t IS NOT NULL
+), act AS (
+    SELECT sid, sum(gap) FILTER (gap >= 0 AND gap < 300000) AS active_ms FROM gaps GROUP BY sid
+), opn AS (
+    -- the last call of the main file that no later result answers
+    SELECT c.sid, max(c.seq) AS open_seq, arg_max(c.tool, c.seq) AS open_tool
+    FROM f c
+    WHERE c.kind = 'tool_call' AND NOT c.is_sub AND c.call_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM f r WHERE r.fn = c.fn AND r.kind = 'tool_result' AND r.call_id = c.call_id AND r.seq > c.seq)
+    GROUP BY c.sid
+), main AS (
+    SELECT sid, count(*) AS events,
+           count(*) FILTER (actor = 'user' AND kind = 'message') AS turns_user,
+           count(*) FILTER (actor = 'agent' AND kind = 'message') AS turns_agent,
+           count(*) FILTER (kind = 'compaction') AS compactions,
+           max(seq) AS last_seq,
+           -- the last event that says how the log ended: not thinking, startup records or harness notes
+           arg_max(actor, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
+                                       AND NOT (actor = 'harness' AND kind = 'message')) AS last_actor,
+           arg_max(kind, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
+                                      AND NOT (actor = 'harness' AND kind = 'message')) AS last_kind,
+           max(seq) FILTER (kind = 'tool_result') AS result_seq,
+           arg_max(is_err, seq) FILTER (kind = 'tool_result') AS result_err,
+           coalesce(max(seq) FILTER (kind = 'message' AND actor IN ('user', 'agent', 'peer')), 0) AS msg_seq,
+           min(t) AS first_t, max(t) AS last_t,
+           sum(tokens_input) AS tokens_in, sum(tokens_output) AS tokens_out,
+           sum(tokens_cache_read) AS tokens_cache_read, sum(tokens_cache_write) AS tokens_cache_write,
+           list(DISTINCT model ORDER BY model) FILTER (model IS NOT NULL) AS models,
+           arg_min(c, seq) FILTER (actor = 'user' AND kind = 'message' AND trim(coalesce(c, '')) <> '') AS first_request
+    FROM f WHERE NOT is_sub GROUP BY sid
+), subs AS (
+    SELECT sid, sum(coalesce(tokens_input, 0) + coalesce(tokens_output, 0)) AS tokens_subagents
+    FROM f WHERE is_sub GROUP BY sid
+), named AS (
+    -- how read_session_list found the title, and the branch of the first record that has one
+    SELECT l.session_id AS sid,
+           arg_max(l.record_type, l.source_seq) FILTER (l.record_type IN ('custom-title', 'agent-name')) AS last_name,
+           count(*) FILTER (l.record_type = 'ai-title') > 0 AS has_ai,
+           count(*) FILTER (l.record_type = 'session_info') > 0 AS has_info,
+           arg_min(regexp_extract(l.record, '"gitBranch"\s*:\s*"([^"]*)"', 1), l.source_seq)
+               FILTER (contains(l.record, '"gitBranch"')) AS branch_first
+    FROM read_session_ledger(src, subagents := false) l GROUP BY l.session_id
+), top AS (
+    SELECT l.*, (SELECT count(*) FROM read_session_list(src, subagents := true) s
+                 WHERE s.session_id LIKE l.session_id || '/%') AS subagents
+    FROM read_session_list(src, subagents := true) l
+    WHERE NOT contains(l.session_id, '/')
+)
+SELECT t.session_id, t.runtime, t.filename AS path,
+       t.title,
+       CASE WHEN t.title IS NULL THEN NULL
+            WHEN n.last_name = 'custom-title' THEN 'custom' WHEN n.last_name = 'agent-name' THEN 'agent_name'
+            WHEN n.has_ai THEN 'ai' WHEN n.has_info THEN 'session_info' ELSE 'description' END AS title_source,
+       t.cwd, nullif(n.branch_first, '') AS git_branch_first, t.git_branch AS git_branch_last,
+       t.started_at, t.ended_at,
+       epoch_ms(try_cast(t.ended_at AS TIMESTAMP)) - epoch_ms(try_cast(t.started_at AS TIMESTAMP)) AS duration_ms,
+       a.active_ms,
+       coalesce(m.turns_user, 0) AS turns_user, coalesce(m.turns_agent, 0) AS turns_agent,
+       coalesce(m.events, 0) AS events, coalesce(m.compactions, 0) AS compactions, t.subagents,
+       m.tokens_in, m.tokens_out, m.tokens_cache_read, m.tokens_cache_write, coalesce(s.tokens_subagents, 0) AS tokens_subagents,
+       coalesce(m.models, []) AS models,
+       coalesce(k.tool_counts, MAP {}) AS tool_counts, coalesce(k.tool_errors, 0) AS tool_errors,
+       coalesce(fi.rd[1:200], []) AS files_read, coalesce(fi.wr[1:200], []) AS files_written,
+       greatest(len(coalesce(fi.rd, [])) - 200, 0) + greatest(len(coalesce(fi.wr, [])) - 200, 0) AS files_more,
+       coalesce(k.bash_calls, 0) AS bash_calls, coalesce(h.command_heads, MAP {}) AS command_heads,
+       coalesce(g.commits, []) AS commits, coalesce(g.prs, []) AS prs,
+       coalesce(k.error_calls[1:200], []) AS error_calls, coalesce(k.harness_errors, 0) AS harness_errors,
+       CASE WHEN coalesce(m.events, 0) = 0 THEN 'empty'
+            WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq THEN 'error'
+            WHEN o.open_seq > m.msg_seq OR m.last_kind = 'tool_result' THEN 'interrupted'
+            WHEN m.last_kind = 'message' AND m.last_actor = 'agent' THEN 'waiting_user'
+            WHEN m.last_kind = 'message' AND m.last_actor IN ('user', 'peer') THEN 'unanswered'
+            WHEN m.last_kind = 'compaction' THEN 'compacted'
+            ELSE 'other' END AS end_state,
+       m.last_seq, CASE WHEN o.open_seq > m.msg_seq THEN o.open_tool END AS open_call,
+       left(m.first_request, 200) AS first_request,
+       t.invalid_records = 0 AS complete
+FROM top t
+LEFT JOIN main m ON m.sid = t.session_id
+LEFT JOIN subs s ON s.sid = t.session_id
+LEFT JOIN tools k ON k.sid = t.session_id
+LEFT JOIN files fi ON fi.sid = t.session_id
+LEFT JOIN heads h ON h.sid = t.session_id
+LEFT JOIN gits g ON g.sid = t.session_id
+LEFT JOIN act a ON a.sid = t.session_id
+LEFT JOIN opn o ON o.sid = t.session_id
+LEFT JOIN named n ON n.sid = t.session_id
+ORDER BY t.filename
+)SQL";
+
 // read_session and read_opencode_session: one text in three parts, joined around the two entries it reads
 static const char *BLOCKS_HEAD = R"SQL(
 WITH e AS MATERIALIZED (
@@ -1375,6 +1527,7 @@ static const DefaultTableMacro CHATLOG_MACROS[] = {
      {{"runtime", "'auto'"}, {"subagents", "false"}, {nullptr, nullptr}},
      PENDING_SQL},
     {DEFAULT_SCHEMA, "read_session_list", {"src", nullptr}, {{"subagents", "true"}, {nullptr, nullptr}}, SESSIONS_SQL},
+    {DEFAULT_SCHEMA, "read_session_card", {"src", nullptr}, {{"runtime", "'auto'"}, {nullptr, nullptr}}, CARD_SQL},
     {DEFAULT_SCHEMA,
      "read_session",
      {"src", nullptr},

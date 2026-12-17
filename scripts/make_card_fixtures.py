@@ -1,0 +1,145 @@
+# writes the synthetic logs of test/sql/card.test; no real transcript text
+import datetime, json, os
+root = 'test/data/card'
+T0 = datetime.datetime(2026, 1, 1)
+def ts(s):
+    return (T0 + datetime.timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%SZ')
+def w(path, recs):
+    p = os.path.join(root, path)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(''.join(json.dumps(r) + '\n' for r in recs))
+
+# ---- Claude Code
+N = [0]
+def cc(role, content, t, stop=None, usage=None, side=False, compact=False):
+    N[0] += 1
+    m = {'role': role, 'content': content}
+    if role == 'assistant':
+        m.update(id='m%d' % N[0], model='m1', stop_reason=stop or 'tool_use')
+        if usage:
+            m['usage'] = dict(zip(('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'), usage))
+    r = {'type': role, 'uuid': 'u%d' % N[0], 'timestamp': ts(t), 'isSidechain': side, 'message': m}
+    if role == 'user' and isinstance(content, str) and not side:
+        r['origin'] = {'kind': 'human'}
+    if compact:
+        r['isCompactSummary'] = True
+    return r
+def use(i, name, **inp):
+    return [{'type': 'tool_use', 'id': i, 'name': name, 'input': inp}]
+def res(i, text='ok', err=False):
+    p = {'type': 'tool_result', 'tool_use_id': i, 'content': text}
+    if err:
+        p['is_error'] = True
+    return [p]
+def txt(t):
+    return [{'type': 'text', 'text': t}]
+def title(t):
+    return {'type': 'ai-title', 'aiTitle': t}
+def cw(name, recs):
+    w('claude/%s.jsonl' % name, recs)
+
+R = lambda: [cc('user', 'build the thing please', 0),
+    cc('assistant', use('c1', 'Read', file_path='/w/a.py'), 10, usage=(100, 10, 5, 7)), cc('user', res('c1'), 11),
+    cc('assistant', use('c2', 'Edit', file_path='/w/a.py'), 20, usage=(200, 20, 0, 0)), cc('user', res('c2'), 21),
+    cc('assistant', use('c3', 'Write', file_path='/w/b.py'), 30), cc('user', res('c3'), 31),
+    cc('assistant', use('c4', 'Bash', command='API_TOKEN=s3cr3t-marker pytest -q'), 40), cc('user', res('c4', '1 passed'), 41),
+    cc('assistant', use('c5', 'Bash', command='git commit -m "msg-marker"'), 50),
+    cc('user', res('c5', '[feat/x 0123456abcdef] msg-marker\n 1 file changed'), 51),
+    cc('assistant', use('c6', 'Bash', command='gh pr create --title t'), 60),
+    cc('user', res('c6', 'https://github.com/octo/repo/pull/7'), 61),
+    cc('assistant', use('c7', 'Bash', command='ls /nope'), 70), cc('user', res('c7', 'ls: cannot access', True), 71),
+    cc('assistant', txt('all done'), 1000, 'end_turn'), title('Rich fixture')]
+rich = R()
+for r in rich[:-1]:
+    r['cwd'] = '/w'
+rich[0]['gitBranch'] = 'main'
+rich[-2]['gitBranch'] = 'feat/x'
+N[0] = 0; cw('rich', rich)
+
+N[0] = 0
+cw('with_sub', [cc('user', 'go', 0), cc('assistant', use('c1', 'Read', file_path='/w/m.py'), 1, usage=(10, 1, 0, 0)),
+                cc('user', res('c1'), 2), cc('assistant', txt('done'), 3, 'end_turn')])
+N[0] = 0
+w('claude/with_sub/subagents/agent-a1.jsonl',
+  [cc('user', 'task', 1, side=True), cc('assistant', use('s1', 'Read', file_path='/w/s.py'), 2, usage=(50, 5, 0, 0), side=True),
+   cc('user', res('s1'), 3, side=True), cc('assistant', txt('ok'), 4, 'end_turn', side=True)])
+
+N[0] = 0
+cw('manyfiles', [cc('user', 'go', 0),
+    cc('assistant', [use('r%d' % i, 'Read', file_path='/w/f%03d.txt' % i)[0] for i in range(205)], 1),
+    cc('user', [res('r%d' % i)[0] for i in range(205)], 2), cc('assistant', txt('done'), 3, 'end_turn')])
+
+N[0] = 0
+cw('titled', [cc('user', 'go', 0), title('Machine title'), {'type': 'custom-title', 'customTitle': 'Named by user'},
+              cc('assistant', txt('ok'), 1, 'end_turn')])
+N[0] = 0
+cw('longreq', [cc('user', 'x' * 300, 0), cc('assistant', txt('ok'), 1, 'end_turn')])
+
+ENDS = {
+    'e_error': lambda: [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='false'), 1),
+                        cc('user', res('c1', 'failed', True), 2)],
+    'e_interrupted': lambda: [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='sleep 9'), 1)],
+    'e_waiting': lambda: [cc('user', 'go', 0), cc('assistant', txt('ready'), 1, 'end_turn')],
+    'e_unanswered': lambda: [cc('user', 'go', 0), cc('assistant', txt('ready'), 1, 'end_turn'), cc('user', 'and then', 2)],
+    'e_compacted': lambda: [cc('user', 'go', 0), cc('assistant', txt('ready'), 1, 'end_turn'),
+                            cc('user', 'summary of the session', 2, compact=True)],
+    'e_empty': lambda: [title('Only a title')],
+    # an error that the agent answered, and a call that a later message closed, do not end the log
+    'e_error_answered': lambda: [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='false'), 1),
+                                 cc('user', res('c1', 'failed', True), 2), cc('assistant', txt('will retry'), 3, 'end_turn')],
+    'e_crashed_closed': lambda: [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='crash'), 1),
+                                 cc('assistant', txt('went on'), 2, 'end_turn')],
+    # the log stops after a result that no message answers: the agent was cut mid-turn, with no open call
+    'e_result_last': lambda: [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='ls'), 1), cc('user', res('c1'), 2)],
+}
+for name, make in ENDS.items():
+    N[0] = 0; cw(name, make())
+
+# ---- pi
+def pi(sid, *msgs, extra=()):
+    out = [{'type': 'session', 'version': 3, 'id': 'pi_' + sid, 'cwd': '/w'}]
+    for k, m in enumerate(msgs, 1):
+        out.append({'type': 'message', 'id': 'e%d' % k, 'parentId': None, 'timestamp': ts(k * 10), 'message': m})
+    return out + list(extra)
+pu = {'role': 'user', 'content': 'build the thing please'}
+def pcall(i, name, **args):
+    return {'role': 'assistant', 'stopReason': 'toolUse', 'model': 'pm',
+            'content': [{'type': 'toolCall', 'id': i, 'name': name, 'arguments': args}]}
+def pres(i, name, text='ok', err=False):
+    return {'role': 'toolResult', 'toolCallId': i, 'toolName': name, 'isError': err, 'content': txt(text)}
+pstop = {'role': 'assistant', 'stopReason': 'stop', 'model': 'pm', 'content': txt('all done')}
+def pw(name, recs):
+    w('pi/%s.jsonl' % name, recs)
+pw('rich', pi('rich', pu, pcall('p1', 'read', path='/w/a.py'), pres('p1', 'read'),
+              pcall('p2', 'write', path='/w/b.py'), pres('p2', 'write'),
+              pcall('p3', 'bash', command='git commit -m "msg-marker"'),
+              pres('p3', 'bash', '[main 89abcdef0] msg-marker'),
+              pcall('p4', 'bash', command='ls /nope'), pres('p4', 'bash', 'no such', True), pstop))
+pw('e_error', pi('e_error', pu, pcall('p1', 'bash', command='false'), pres('p1', 'bash', 'failed', True)))
+pw('e_interrupted', pi('e_interrupted', pu, pcall('p1', 'bash', command='sleep 9')))
+pw('e_waiting', pi('e_waiting', pu, pstop))
+pw('e_unanswered', pi('e_unanswered', pu, pstop, pu))
+pw('e_compacted', pi('e_compacted', pu, pstop,
+                     extra=[{'type': 'compaction', 'id': 'e9', 'parentId': None, 'timestamp': ts(90),
+                             'summary': 'summary of the session', 'firstKeptEntryId': 'e1', 'tokensBefore': 10}]))
+pw('e_empty', pi('e_empty'))
+# no end rule fits: the last event is a harness error
+pw('e_other', pi('e_other', pu, {'role': 'assistant', 'stopReason': 'error', 'errorMessage': 'boom', 'content': []}))
+pw('titled', pi('titled', pu, pstop, extra=[{'type': 'session_info', 'id': 'e9', 'parentId': None, 'timestamp': ts(90), 'name': 'Named in pi'}]))
+
+# ---- agy
+def agy(sid, *steps):
+    out = [dict({'step_index': k, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'created_at': ts(k * 10)}, **s)
+           for k, s in enumerate(steps)]
+    w('agy/brain/agy_%s/.system_generated/logs/transcript.jsonl' % sid, out)
+au = {'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'content': 'build the thing please'}
+def acall(cmd):
+    return {'tool_calls': [{'name': 'run_command', 'args': {'command': cmd}}]}
+said = {'content': 'all done'}
+agy('rich', au, acall('git commit -m "msg-marker"'), {'type': 'GENERIC', 'content': '[main 4567890ab] msg-marker'}, said)
+agy('e_error', au, acall('false'), {'type': 'GENERIC', 'content': 'failed', 'error': 'exit 1'})
+agy('e_interrupted', au, acall('sleep 9'))
+agy('e_waiting', au, said)
+agy('e_unanswered', au, said, au)
+agy('e_compacted', au, said, {'type': 'CHECKPOINT', 'content': 'summary of the session'})

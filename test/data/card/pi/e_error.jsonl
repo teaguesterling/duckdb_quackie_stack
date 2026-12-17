@@ -1,0 +1,4 @@
+{"type": "session", "version": 3, "id": "pi_e_error", "cwd": "/w"}
+{"type": "message", "id": "e1", "parentId": null, "timestamp": "2026-01-01T00:00:10Z", "message": {"role": "user", "content": "build the thing please"}}
+{"type": "message", "id": "e2", "parentId": null, "timestamp": "2026-01-01T00:00:20Z", "message": {"role": "assistant", "stopReason": "toolUse", "model": "pm", "content": [{"type": "toolCall", "id": "p1", "name": "bash", "arguments": {"command": "false"}}]}}
+{"type": "message", "id": "e3", "parentId": null, "timestamp": "2026-01-01T00:00:30Z", "message": {"role": "toolResult", "toolCallId": "p1", "toolName": "bash", "isError": true, "content": [{"type": "text", "text": "failed"}]}}
