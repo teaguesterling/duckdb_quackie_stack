@@ -152,3 +152,40 @@ agy('e_interrupted', au, acall('sleep 9'))
 agy('e_waiting', au, said)
 agy('e_unanswered', au, said, au)
 agy('e_compacted', au, said, {'type': 'CHECKPOINT', 'content': 'summary of the session'})
+
+# ---- fixtures for the review fixes (made-up tokens only: every one holds FAKE)
+def wraw(path, text):
+    p = os.path.join(root, path)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(text)
+# a secret in the first message or the title must not reach a column: one session per form
+REDACT = [
+    'export API_KEY=sk-ant-FAKE0123456789 && deploy',
+    'env TOKEN=FAKEvalue1 deploy now',
+    'curl --token=FAKEvalue2 https://host/x',
+    'curl -H "Authorization: Bearer ghp_FAKEFAKE" https://host/x',
+    'send Authorization: Basic FAKEbasic1 to the host',
+    'use Bearer FAKEbearer1234 for the call',
+    'clone https://bob:FAKEpw@host/repo.git first',
+    'TOKEN="a FAKEquoted b" deploy',
+    'TOKEN="FAKEunbalanced secret rest',
+    "TOKEN='FAKEsingle b' deploy",
+    'TOKEN=abc"FAKEjoined b"tail deploy',
+    'my key is ghp_FAKEtoken1234567 ok',
+    'aws key AKIAFAKEFAKEFAKE12 ok',
+    'token sk-ant-FAKE0123456789 ok',
+    'slack xoxb-FAKE-0123456789 ok',
+    'jwt eyJFAKE0123456789.abc ok',
+    'a long word FAKE0123456789abcdefghijklmnopqrstuvwxyz ok',
+]
+for k, msg in enumerate(REDACT):
+    N[0] = 0
+    wraw('redact/r%02d.jsonl' % k, ''.join(json.dumps(r) + '\n' for r in
+         [cc('user', msg, 0), cc('assistant', txt('ok'), 1, 'end_turn')]))
+N[0] = 0
+w('redact/r_title.jsonl', [cc('user', 'go', 0), cc('assistant', txt('ok'), 1, 'end_turn'),
+                           title('Fix TOKEN=FAKEtitle99 deploy')])
+N[0] = 0
+w('redact/r_plain.jsonl', [cc('user', 'please read the notes in docs/README.md and fix the build', 0),
+                           cc('assistant', txt('ok'), 1, 'end_turn')])

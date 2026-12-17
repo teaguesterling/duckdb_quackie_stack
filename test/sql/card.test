@@ -212,3 +212,31 @@ statement error
 SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl', runtime := 'pi');
 ----
 unsupported runtime
+# a secret in the first message or the title does not reach a column; a redacted word is [redacted]
+query II
+SELECT count(*), count(*) FILTER (to_json(t)::VARCHAR LIKE '%FAKE%')
+FROM read_session_card('test/data/card/redact/r*.jsonl') t;
+----
+19	0
+
+query I
+SELECT count(*) FROM read_session_card('test/data/card/redact/r[0-9]*.jsonl') WHERE first_request NOT LIKE '%[redacted]%';
+----
+0
+
+query TT
+SELECT title, first_request FROM read_session_card('test/data/card/redact/r_title.jsonl');
+----
+Fix [redacted] deploy	go
+
+# the words around a secret stay, and text with no secret is unchanged
+query T
+SELECT first_request FROM read_session_card('test/data/card/redact/r_plain.jsonl');
+----
+please read the notes in docs/README.md and fix the build
+
+query T
+SELECT first_request FROM read_session_card('test/data/card/redact/r00.jsonl');
+----
+export [redacted] && deploy
+
