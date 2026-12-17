@@ -211,7 +211,7 @@ rich        waiting_user  1           1            build the thing please
 No full command, tool output or message text is a column, except `title` and `first_request`. A word of those two
 that looks like a secret becomes `[redacted]`: `NAME=value` (also `--token=value`, after `export` or `env`, and a
 quoted or escaped value; a quote that never closes takes the rest of the text), the value of an `Authorization`
-or API-key header (any scheme, `:` or `=`) and of `Bearer`, `user:password@` or `:password@` in a URL, the key prefixes of common services (`ghp_`, `AKIA`, `sk-`, `xoxb-`, `eyJ` and
+or API-key header (`:` or `=`; the whole value, to its closing quote or the end of the line) and of `Bearer`, `user:password@` or `:password@` in a URL, the key prefixes of common services (`ghp_`, `AKIA`, `sk-`, `xoxb-`, `eyJ` and
 others), and any word with a run of 28 or more letters, digits and `_+=-` that has both a letter and a digit. The
 other words stay, with one space between them. The rule is by word shape, so it can miss a secret that has no such
 shape, and it can hide a long identifier that has a digit. `quackie_stack_redact(text)` is the same rule as a scalar
