@@ -212,3 +212,10 @@ cw('x_apierror', [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_turn
                   {'type': 'assistant', 'uuid': 'ua', 'timestamp': ts(2), 'isSidechain': False, 'isApiErrorMessage': True,
                    'apiErrorStatus': 500, 'message': {'role': 'assistant', 'model': '<synthetic>', 'content': txt('API Error: 500')}}])
 pw('x_aborted', pi('x_aborted', pu, {'role': 'assistant', 'stopReason': 'aborted', 'model': 'pm', 'content': txt('part')}))
+N[0] = 0
+cw('x_retry_open', [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='false'), 1),
+                    cc('user', res('c1', 'failed', True), 2), cc('assistant', use('c2', 'Bash', command='false'), 3)])
+N[0] = 0
+cw('x_parallel_open', [cc('user', 'go', 0),
+                       cc('assistant', use('c1', 'Bash', command='false') + use('c2', 'Bash', command='sleep 9'), 1),
+                       cc('user', res('c1', 'failed', True), 2)])

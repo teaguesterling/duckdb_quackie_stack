@@ -270,3 +270,10 @@ SELECT session_id, end_state, harness_errors FROM read_session_card(['test/data/
 pi_x_aborted	other	1
 x_apierror	other	1
 
+# an error result with a call open after it: the call is open, so the log is interrupted, in either order
+query TTIT
+SELECT session_id, end_state, last_seq, open_call FROM read_session_card(['test/data/card/claude/x_retry_open.jsonl', 'test/data/card/claude/x_parallel_open.jsonl']) ORDER BY 1;
+----
+x_parallel_open	interrupted	4	Bash
+x_retry_open	interrupted	4	Bash
+
