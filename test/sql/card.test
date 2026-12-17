@@ -320,3 +320,8 @@ SELECT session_id, end_state, complete FROM read_session_card('test/data/card/cl
 ----
 x_cutlast	waiting_user	false
 
+# turns are messages, not content parts; first_request is the first text part, not an image
+query IITT
+SELECT turns_user, turns_agent, events, first_request FROM read_session_card('test/data/card/claude/x_parts.jsonl');
+----
+1	1	5	look at this

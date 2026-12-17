@@ -233,3 +233,9 @@ w('bad/ok.jsonl', [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_tur
 wraw('bad/garbage.jsonl', 'hello\n')
 wraw('bad/cut.jsonl', '{"type": "user", "mess')
 wraw('bad/zero.jsonl', '')
+IMG = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AAAA'}}
+# turns are messages, not content parts; the first request is the first text part
+N[0] = 0
+cw('x_parts', [cc('user', [IMG, txt('look at this')[0], IMG], 0),
+               cc('assistant', txt('one') + txt('two'), 1, 'end_turn')])
+
