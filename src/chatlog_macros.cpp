@@ -937,8 +937,9 @@ WITH e AS MATERIALIZED (
     FROM e
 ), cmds AS (
     SELECT sid, fn, call_id, seq, cmd,
-           -- the first word after the leading NAME=value words (a value may be quoted or escaped); w0 is the raw word
-           regexp_extract(regexp_replace(cmd, '^(\w+=(?:"(?:[^"\\]|\\.)*"|''[^'']*''|\\.|[^\s"''\\])*\s+)+', '', 's'), '^(\S+)', 1) AS w0,
+           -- the first word after the leading NAME=value words (a value may be quoted or escaped; one with $, a backtick or
+           -- a parenthesis is not parsed, so its text stays in w0 and the word is other); w0 is the raw word
+           regexp_extract(regexp_replace(cmd, '^(\w+=(?:"(?:[^"\\$`]|\\.)*"|''[^'']*''|\\.|[^\s"''\\$`()])*\s+)+', '', 's'), '^(\S+)', 1) AS w0,
            regexp_matches(cmd, '\bgit\s+(-C\s+\S+\s+)?commit\b') AS is_commit,
            regexp_matches(cmd, '\bgh\s+pr\s+(create|merge)\b') AS is_pr
     FROM f WHERE is_bash AND kind = 'tool_call' AND cmd IS NOT NULL

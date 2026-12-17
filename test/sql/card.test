@@ -92,7 +92,7 @@ SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_sess
 query IT
 SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_session_card('test/data/card/claude/heads.jsonl');
 ----
-8	[{'key': deploy1, 'value': 1}, {'key': deploy2, 'value': 1}, {'key': deploy3, 'value': 1}, {'key': git, 'value': 1}, {'key': make, 'value': 1}, {'key': other, 'value': 3}]
+12	[{'key': deploy1, 'value': 1}, {'key': deploy2, 'value': 1}, {'key': deploy3, 'value': 1}, {'key': git, 'value': 1}, {'key': make, 'value': 1}, {'key': other, 'value': 7}]
 
 query I
 SELECT count(*) FROM read_session_card('test/data/card/claude/heads.jsonl') t WHERE to_json(t)::VARCHAR LIKE '%secret%';
