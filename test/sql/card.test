@@ -283,3 +283,19 @@ SELECT session_id, end_state, last_seq, open_call, events FROM read_session_card
 ----
 x_sidechain	interrupted	2	Task	2
 
+# a path to one session file reads its sub-agents, as a recursive glob does
+query IITI
+SELECT subagents, files_read, tool_counts, tokens_subagents FROM read_session_card('test/data/card/claude/with_sub.jsonl');
+----
+1	[/w/m.py, /w/s.py]	{Read=2}	55
+
+query IITI
+SELECT subagents, files_read, tool_counts, tokens_subagents FROM read_session_card(['test/data/card/claude/with_sub.jsonl', 'test/data/card/claude/rich.jsonl']) WHERE session_id = 'with_sub';
+----
+1	[/w/m.py, /w/s.py]	{Read=2}	55
+
+query IITI
+SELECT subagents, files_read, tool_counts, tokens_subagents FROM read_session_card('test/data/card/claude/with_*.jsonl');
+----
+1	[/w/m.py, /w/s.py]	{Read=2}	55
+
