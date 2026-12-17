@@ -25,6 +25,8 @@
 //                                  result pairing) per line
 //   quackie_stack_cc_disposition   (scalar) the Claude Code disposition of one record
 //   quackie_stack_agy_pair         (scalar) the agy result pairing of the lines of one file
+//   quackie_stack_card_src         (scalar) the paths of read_session_card: each path or pattern that ends in .jsonl and has
+//                                  no ** also gets <path without .jsonl>/subagents/*.jsonl, the sub-agent logs of its sessions
 //   quackie_stack_redact           (scalar) a text with its secret-shaped words replaced by [redacted]
 //   quackie_stack_agy_pair_steps   (C++ scalar, src/agy_pair.cpp) the pairing, from one struct per line
 //
@@ -88,6 +90,15 @@ quackie_stack_agy_pair_steps(list_transform(ls, lambda x: CASE WHEN json_valid(x
     THEN struct_pack(t := x::JSON ->> '$.type', s := x::JSON ->> '$.source', si := x::JSON ->> '$.step_index',
                      nc := coalesce(json_array_length(x::JSON, '$.tool_calls'), 0)::BIGINT,
                      nm := json_extract_string(x::JSON, '$.tool_calls[*].name')) END))
+)SQL";
+
+// The paths that read_session_card reads: the list of its input, and, for each path or pattern that ends in .jsonl and has
+// no **, the sub-agent logs of its sessions. A recursive pattern reaches the sub-agent logs itself. A pattern that matches
+// nothing gives no file, so the added patterns do no harm when a session has no sub-agent.
+static const char *CARD_SRC_SQL = R"SQL((src) AS
+list_flatten(list_transform(CASE WHEN typeof(src) = 'VARCHAR' THEN [src::VARCHAR] ELSE TRY_CAST(src AS VARCHAR[]) END,
+    lambda p: CASE WHEN contains(p, '**') OR NOT ends_with(p, '.jsonl') THEN [p]
+                   ELSE [p, regexp_replace(p, '\.jsonl$', '/subagents/*.jsonl')] END))
 )SQL";
 
 // The words of a text that look like a secret, replaced by [redacted]; the other words stay, with one space
@@ -959,7 +970,7 @@ WITH lg AS MATERIALIZED (
                 WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000)
                 -- the start of a harness note: the note [Request interrupted ...] is how the harness records a stop by the user
                 WHEN x.actor = 'harness' AND x.kind = 'message' THEN left(x.content, 40) END AS c
-    FROM read_session_events(src, runtime := runtime, subagents := true) x
+    FROM read_session_events(quackie_stack_card_src(src), runtime := runtime, subagents := true) x
     WHERE NOT EXISTS (SELECT 1 FROM lg WHERE lg.side AND lg.fn = x.filename AND lg.source_seq = x.source_seq)
 ), f AS MATERIALIZED (
     SELECT e.*,
@@ -1052,9 +1063,9 @@ WITH lg AS MATERIALIZED (
            arg_min(l.branch, l.source_seq) FILTER (l.branch IS NOT NULL) AS branch_first
     FROM lg l GROUP BY l.sid
 ), top AS (
-    SELECT l.*, (SELECT count(*) FROM read_session_list(src, subagents := true) s
+    SELECT l.*, (SELECT count(*) FROM read_session_list(quackie_stack_card_src(src), subagents := true) s
                  WHERE s.session_id LIKE l.session_id || '/%') AS subagents
-    FROM read_session_list(src, subagents := true) l
+    FROM read_session_list(quackie_stack_card_src(src), subagents := true) l
     WHERE NOT contains(l.session_id, '/')
 )
 SELECT t.session_id, t.runtime, t.filename AS path,
@@ -1526,6 +1537,7 @@ static const DefaultMacro CHATLOG_SCALAR_MACROS[] = {
     {DEFAULT_SCHEMA, "quackie_stack_cc_disposition", CC_DISPOSITION_SQL},
     {DEFAULT_SCHEMA, "quackie_stack_agy_pair", AGY_PAIR_SQL},
     {DEFAULT_SCHEMA, "quackie_stack_redact", REDACT_SQL},
+    {DEFAULT_SCHEMA, "quackie_stack_card_src", CARD_SRC_SQL},
 };
 
 static const DefaultTableMacro CHATLOG_MACROS[] = {

@@ -62,7 +62,7 @@ Short, tested tasks with their input and output:
 
 All functions take `subagents`; the default is `true`, except for `read_session_pending`. `true` also reads the sub-agent logs under
 `<session>/subagents/`. A sub-agent's `session_id` is `<parent session>/<agent file name>`. `read_session_card` has no
-`subagents` parameter: it always reads them.
+`subagents` parameter: it always reads them (see `read_session_card`).
 
 ### read_session_events
 
@@ -177,6 +177,8 @@ A row does not say if the tool runs or waits for a permission. opencode is not c
 `read_session_card(path, runtime := 'auto')` gives one row per top-level session: what the log says about
 its title, place, time, size, tokens, tools, files, commands, git, errors and ending, from one pass over its
 events. It reads `subagents := true` always: a sub-agent is counted in its parent and has no row of its own.
+A path, or a pattern with no `**` that ends in `.jsonl` (`projects/*/*.jsonl`), also reads the sub-agent logs
+of its sessions, `<path without .jsonl>/subagents/*.jsonl`. A pattern with `**` must reach them itself.
 The sidechain records of a main file (Claude Code) are not events here, as in `read_session_pending`.
 A session id with a `/` is a sub-agent. Claude Code, pi and agy are covered; opencode is not.
 
