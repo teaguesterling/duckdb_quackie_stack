@@ -97,7 +97,7 @@ quackie_stack_agy_pair_steps(list_transform(ls, lambda x: CASE WHEN json_valid(x
 // no **, the sub-agent logs of its sessions. A recursive pattern reaches the sub-agent logs itself. A pattern that matches
 // nothing gives no file, so the added patterns do no harm when a session has no sub-agent.
 static const char *CARD_SRC_SQL = R"SQL((src) AS
-list_flatten(list_transform(CASE WHEN typeof(src) = 'VARCHAR' THEN [src::VARCHAR] ELSE TRY_CAST(src AS VARCHAR[]) END,
+flatten(list_transform(CASE WHEN typeof(src) = 'VARCHAR' THEN [src::VARCHAR] ELSE TRY_CAST(src AS VARCHAR[]) END,
     lambda p: CASE WHEN contains(p, '**') OR NOT ends_with(p, '.jsonl') THEN [p]
                    ELSE [p, regexp_replace(p, '\.jsonl$', '/subagents/*.jsonl')] END))
 )SQL";
