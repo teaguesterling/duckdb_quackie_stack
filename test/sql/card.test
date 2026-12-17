@@ -212,6 +212,7 @@ statement error
 SELECT * FROM read_session_card('test/data/card/claude/rich.jsonl', runtime := 'pi');
 ----
 unsupported runtime
+
 # a secret in the first message or the title does not reach a column; a redacted word is [redacted]
 query II
 SELECT count(*), count(*) FILTER (to_json(t)::VARCHAR LIKE '%FAKE%')
