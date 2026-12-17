@@ -950,8 +950,8 @@ ORDER BY c.fn, c.seq
 
 // A file that no reader recognises (no JSON object, or only unknown records) has a row of its own, with runtime NULL and
 // end_state unreadable; it does not stop the other rows. A file of zero bytes has a row and is empty.
-// One row per top-level session (a session id with no '/'), from one pass over read_session_events and one over
-// read_session_list. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
+// One row per top-level session (a session id with no '/'), from one pass over read_session_events, one over
+// read_session_list and one over the ledger of the main files. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
 // parent's columns; its tokens are tokens_subagents; the turns, the times and the ending are of the main file only.
 // The text kept is title, first_request (200 characters) and, per Bash call, the first word of the command. Title and
 // first_request go through quackie_stack_redact: a word that looks like a secret becomes [redacted]. No other command,
@@ -1076,10 +1076,14 @@ WITH lg AS MATERIALIZED (
            count(*) FILTER (l.record_type = 'session_info') > 0 AS has_info,
            arg_min(l.branch, l.source_seq) FILTER (l.branch IS NOT NULL) AS branch_first
     FROM lg l GROUP BY l.sid
+), sl AS MATERIALIZED (
+    -- read once: the sessions, and the count of the sub-agents of each
+    SELECT * FROM read_session_list(quackie_stack_card_src(src), subagents := true)
 ), top AS (
-    SELECT l.*, (SELECT count(*) FROM read_session_list(quackie_stack_card_src(src), subagents := true) s
-                 WHERE s.session_id LIKE l.session_id || '/%') AS subagents, false AS zero_file
-    FROM read_session_list(quackie_stack_card_src(src), subagents := true) l
+    SELECT l.*, coalesce(c.n, 0) AS subagents, false AS zero_file
+    FROM sl l
+    LEFT JOIN (SELECT split_part(session_id, '/', 1) AS sid, count(*) AS n FROM sl WHERE contains(session_id, '/') GROUP BY 1) c
+           ON c.sid = l.session_id
     WHERE NOT contains(l.session_id, '/')
     UNION ALL BY NAME
     -- a file of zero bytes has no line, so the list has no row for it
