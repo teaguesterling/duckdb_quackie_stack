@@ -277,3 +277,9 @@ SELECT session_id, end_state, last_seq, open_call FROM read_session_card(['test/
 x_parallel_open	interrupted	4	Bash
 x_retry_open	interrupted	4	Bash
 
+# a sidechain record in a main file is not an event of the session
+query TTITI
+SELECT session_id, end_state, last_seq, open_call, events FROM read_session_card('test/data/card/claude/x_sidechain.jsonl');
+----
+x_sidechain	interrupted	2	Task	2
+

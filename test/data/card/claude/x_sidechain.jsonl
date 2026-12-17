@@ -1,0 +1,4 @@
+{"type": "user", "uuid": "u1", "timestamp": "2026-01-01T00:00:00Z", "isSidechain": false, "message": {"role": "user", "content": "go"}, "origin": {"kind": "human"}}
+{"type": "assistant", "uuid": "u2", "timestamp": "2026-01-01T00:00:01Z", "isSidechain": false, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "Task", "input": {"prompt": "look"}}], "id": "m2", "model": "m1", "stop_reason": "tool_use"}}
+{"type": "user", "uuid": "u3", "timestamp": "2026-01-01T00:00:02Z", "isSidechain": true, "message": {"role": "user", "content": "task text"}}
+{"type": "assistant", "uuid": "u4", "timestamp": "2026-01-01T00:00:03Z", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "found it"}], "id": "m4", "model": "m1", "stop_reason": "end_turn"}}

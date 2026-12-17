@@ -219,3 +219,6 @@ N[0] = 0
 cw('x_parallel_open', [cc('user', 'go', 0),
                        cc('assistant', use('c1', 'Bash', command='false') + use('c2', 'Bash', command='sleep 9'), 1),
                        cc('user', res('c1', 'failed', True), 2)])
+N[0] = 0
+cw('x_sidechain', [cc('user', 'go', 0), cc('assistant', use('c1', 'Task', prompt='look'), 1),
+                   cc('user', 'task text', 2, side=True), cc('assistant', txt('found it'), 3, 'end_turn', side=True)])
