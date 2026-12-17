@@ -200,6 +200,10 @@ REDACT = [
     # a header written with an equals sign
     'Authorization=Bearer FAKEeq2 was sent',
     'curl --header=X-Api-Key:FAKEeq3 --header=X-Api-Key: FAKEeq4 x',
+    # an unquoted header value, then an assignment with a quoted value
+    '--api-key=FAKEa1 --password="FAKEhunter3"',
+    'x-api-key: FAKEa2 DB_PASSWORD="two FAKEwords"',
+    '--api-key="FAKEa3\'def"',
 ]
 for k, msg in enumerate(REDACT):
     N[0] = 0
