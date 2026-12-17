@@ -193,6 +193,10 @@ REDACT = [
     'Authorization: Bearer "FAKEshort1" was sent',
     "Authorization: Basic 'FAKEshort2' was sent",
     '{\\"Authorization\\": \\"Bearer FAKEesc3\\"}',
+    # a header, then the next argument: the header value must not run into the next secret
+    '-H "Authorization: Bearer FAKEhdr2" --password="FAKEhunter2"',
+    '-H "X-Api-Key: FAKEk1" DB_PASSWORD="my FAKEsecret"',
+    "-H 'Authorization: Bearer '\"FAKEs3cret\"",
 ]
 for k, msg in enumerate(REDACT):
     N[0] = 0
