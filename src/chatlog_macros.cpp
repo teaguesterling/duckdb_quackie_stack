@@ -92,15 +92,16 @@ quackie_stack_agy_pair_steps(list_transform(ls, lambda x: CASE WHEN json_valid(x
 
 // The words of a text that look like a secret, replaced by [redacted]; the other words stay, with one space
 // between them. The rule is by word shape, and it fails closed: a quote that never closes takes the rest of
-// the text. The shapes: NAME=value (also --token=value, and after export or env; the value may be quoted),
-// Authorization: and Bearer values, user:password@ in a URL, the key prefixes of the common services, and any
+// the text. The shapes: NAME=value (also --token=value, and after export or env; the value may be quoted or
+// escaped), Authorization, API-key headers (name, colon or equals sign, any scheme, value) and Bearer values,
+// user:password@ or :password@ in a URL, the key prefixes of the common services, and any
 // word with a run of 28 or more letters, digits and _+=- that has both a letter and a digit.
 static const char *REDACT_SQL = R"SQL((s) AS
 array_to_string(list_transform(string_split_regex(trim(
     regexp_replace(regexp_replace(regexp_replace(regexp_replace(s,
-        '-{0,2}[A-Za-z_][A-Za-z0-9_.-]*=(?:"[^"]*(?:"|$)|''[^'']*(?:''|$)|[^\s"''])*', '[redacted]', 'g'),
-        '(?i)(?:\bauthorization\s*:\s*(?:(?:bearer|basic|token|digest)\s+)?|\bbearer\s+)["'']?[^\s"'']+', '[redacted]', 'g'),
-        '[^\s/:@"'']+:[^\s/@"'']+@[^\s"'']*', '[redacted]', 'g'),
+        '(?i)(?:\bproxy-authorization|\bauthorization|\bx-api-key|\bapi-key|\bx-auth-token)["'']?\s*[:=]\s*["'']?(?:[a-z-]+\s+)?[^\s"'']+|\bbearer\s+["'']?[^\s"'']+', '[redacted]', 'gs'),
+        '-{0,2}[A-Za-z_][A-Za-z0-9_.-]*=(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|''[^'']*(?:''|$)|\\(?:.|$)|[^\s"''\\])*', '[redacted]', 'gs'),
+        '[^\s/:@"'']*:[^\s/@"'']+@[^\s"'']*', '[redacted]', 'g'),
         '\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|s[kp]-|rk-|AKIA|ASIA|AIza|ya29\.|eyJ)[A-Za-z0-9_.-]{8,}', '[redacted]', 'g')),
     '\s+'),
     lambda w: CASE WHEN regexp_matches(w, '[A-Za-z0-9_+=-]{28,}') AND regexp_matches(w, '[0-9]') AND regexp_matches(w, '[A-Za-z]')
