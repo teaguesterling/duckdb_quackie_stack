@@ -240,3 +240,14 @@ SELECT first_request FROM read_session_card('test/data/card/redact/r00.jsonl');
 ----
 export [redacted] && deploy
 
+# a first word that is itself token-shaped is other
+query IT
+SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_session_card('test/data/card/claude/x_heads_token.jsonl');
+----
+4	[{'key': git, 'value': 1}, {'key': other, 'value': 3}]
+
+query I
+SELECT count(*) FROM read_session_card('test/data/card/claude/x_heads_token.jsonl') t WHERE to_json(t)::VARCHAR LIKE '%FAKE%';
+----
+0
+

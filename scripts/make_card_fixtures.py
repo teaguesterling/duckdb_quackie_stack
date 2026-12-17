@@ -189,3 +189,10 @@ w('redact/r_title.jsonl', [cc('user', 'go', 0), cc('assistant', txt('ok'), 1, 'e
 N[0] = 0
 w('redact/r_plain.jsonl', [cc('user', 'please read the notes in docs/README.md and fix the build', 0),
                            cc('assistant', txt('ok'), 1, 'end_turn')])
+# a first word that is itself a token
+N[0] = 0
+hr = [cc('user', 'go', 0)]
+for k, cmd in enumerate(['ghp_FAKEtoken123 x', 'AKIAFAKEFAKEFAKE12 x', './deploy-sk-ant-FAKE0123', 'git status']):
+    hr += [cc('assistant', use('t%d' % k, 'Bash', command=cmd), 1 + 2 * k), cc('user', res('t%d' % k), 2 + 2 * k)]
+cw('x_heads_token', hr + [cc('assistant', txt('ok'), 99, 'end_turn')])
+
