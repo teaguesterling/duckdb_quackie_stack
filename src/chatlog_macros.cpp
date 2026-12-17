@@ -935,9 +935,17 @@ ORDER BY c.fn, c.seq
 // tool output or message text is a column: e keeps a result's first 2000 characters only to find a commit or a pull
 // request in it, and the first 1000 characters of a user message only to find the first request.
 static const char *CARD_SQL = R"SQL(
-WITH e AS MATERIALIZED (
+WITH lg AS MATERIALIZED (
+    -- one pass over the ledger of the main files: the names of the title, the first branch, and the sidechain
+    -- records (read_session_pending does not count those of a main file either)
+    SELECT l.session_id AS sid, l.filename AS fn, l.source_seq, l.record_type,
+           CASE WHEN contains(l.record, '"gitBranch"') THEN regexp_extract(l.record, '"gitBranch"\s*:\s*"([^"]*)"', 1) END AS branch,
+           l.runtime = 'claude-code' AND l.disposition = 'emitted' AND regexp_matches(l.record, '"isSidechain"\s*:\s*true')
+               AND coalesce(l.record::JSON ->> '$.isSidechain' = 'true', false) AS side
+    FROM read_session_ledger(src, subagents := false) l
+), e AS MATERIALIZED (
     SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
-           x.seq, x.actor, x.kind, x.tool, x.call_id, x.model,
+           x.source_seq, x.seq, x.actor, x.kind, x.tool, x.call_id, x.model,
            x.tokens_input, x.tokens_output, x.tokens_cache_read, x.tokens_cache_write,
            try_cast(x.ts AS TIMESTAMP) AS t,
            -- a hook error (its data names the hook); an API error or a pi abort has no hook
@@ -951,6 +959,7 @@ WITH e AS MATERIALIZED (
                 -- the start of a harness note: the note [Request interrupted ...] is how the harness records a stop by the user
                 WHEN x.actor = 'harness' AND x.kind = 'message' THEN left(x.content, 40) END AS c
     FROM read_session_events(src, runtime := runtime, subagents := true) x
+    WHERE NOT EXISTS (SELECT 1 FROM lg WHERE lg.side AND lg.fn = x.filename AND lg.source_seq = x.source_seq)
 ), f AS MATERIALIZED (
     SELECT e.*,
            lower(e.tool) IN ('bash', 'run_command') AS is_bash,
@@ -1035,13 +1044,12 @@ WITH e AS MATERIALIZED (
     FROM f WHERE is_sub GROUP BY sid
 ), named AS (
     -- how read_session_list found the title, and the branch of the first record that has one
-    SELECT l.session_id AS sid,
+    SELECT l.sid,
            arg_max(l.record_type, l.source_seq) FILTER (l.record_type IN ('custom-title', 'agent-name')) AS last_name,
            count(*) FILTER (l.record_type = 'ai-title') > 0 AS has_ai,
            count(*) FILTER (l.record_type = 'session_info') > 0 AS has_info,
-           arg_min(regexp_extract(l.record, '"gitBranch"\s*:\s*"([^"]*)"', 1), l.source_seq)
-               FILTER (contains(l.record, '"gitBranch"')) AS branch_first
-    FROM read_session_ledger(src, subagents := false) l GROUP BY l.session_id
+           arg_min(l.branch, l.source_seq) FILTER (l.branch IS NOT NULL) AS branch_first
+    FROM lg l GROUP BY l.sid
 ), top AS (
     SELECT l.*, (SELECT count(*) FROM read_session_list(src, subagents := true) s
                  WHERE s.session_id LIKE l.session_id || '/%') AS subagents

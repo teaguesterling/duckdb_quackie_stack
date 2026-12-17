@@ -177,6 +177,7 @@ A row does not say if the tool runs or waits for a permission. opencode is not c
 `read_session_card(path, runtime := 'auto')` gives one row per top-level session: what the log says about
 its title, place, time, size, tokens, tools, files, commands, git, errors and ending, from one pass over its
 events. It reads `subagents := true` always: a sub-agent is counted in its parent and has no row of its own.
+The sidechain records of a main file (Claude Code) are not events here, as in `read_session_pending`.
 A session id with a `/` is a sub-agent. Claude Code, pi and agy are covered; opencode is not.
 
 ```sql
