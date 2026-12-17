@@ -299,3 +299,24 @@ SELECT subagents, files_read, tool_counts, tokens_subagents FROM read_session_ca
 ----
 1	[/w/m.py, /w/s.py]	{Read=2}	55
 
+# one file that no reader can read does not stop the other rows; it has a row, end_state unreadable
+query TTTTI
+SELECT session_id, runtime, end_state, complete, events FROM read_session_card('test/data/card/bad/*.jsonl') ORDER BY session_id;
+----
+cut	NULL	unreadable	false	0
+garbage	NULL	unreadable	false	0
+ok	claude-code	waiting_user	true	2
+zero	NULL	empty	true	0
+
+query TT
+SELECT session_id, end_state FROM read_session_card(['test/data/card/bad/ok.jsonl', 'test/data/card/bad/garbage.jsonl']) ORDER BY 1;
+----
+garbage	unreadable
+ok	waiting_user
+
+# a log that is good except for a cut last line has a row, and complete is false
+query TTT
+SELECT session_id, end_state, complete FROM read_session_card('test/data/card/claude/x_cutlast.jsonl');
+----
+x_cutlast	waiting_user	false
+

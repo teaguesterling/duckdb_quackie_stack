@@ -222,3 +222,14 @@ cw('x_parallel_open', [cc('user', 'go', 0),
 N[0] = 0
 cw('x_sidechain', [cc('user', 'go', 0), cc('assistant', use('c1', 'Task', prompt='look'), 1),
                    cc('user', 'task text', 2, side=True), cc('assistant', txt('found it'), 3, 'end_turn', side=True)])
+# a log that is good except for a cut last line
+N[0] = 0
+body = ''.join(json.dumps(r) + '\n' for r in [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_turn')])
+wraw('claude/x_cutlast.jsonl', body + '{"type": "user", "mess')
+
+# files that no reader can read, beside a good one
+N[0] = 0
+w('bad/ok.jsonl', [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_turn')])
+wraw('bad/garbage.jsonl', 'hello\n')
+wraw('bad/cut.jsonl', '{"type": "user", "mess')
+wraw('bad/zero.jsonl', '')
