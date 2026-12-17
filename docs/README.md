@@ -215,7 +215,8 @@ shape, and it can hide a long identifier that has a digit. `quackie_stack_redact
 function. `command_heads` keeps the first word of a
 command, after leading `NAME=value` words (a value may be quoted or escaped) and any directory
 (`/usr/bin/git` is `git`). A first word that has anything but letters, digits and `_.+-/` (an equals sign, a
-quote, a backslash, a dollar sign) is `other`, so a secret in an assignment is not kept. `cd x && git commit` is `cd`.
+quote, a backslash, a dollar sign) is `other`, so a secret in an assignment is not kept. So is a first word that
+is shaped like a token (`ghp_...`, `AKIA...`, `sk-ant-...`: the words `quackie_stack_redact` changes). `cd x && git commit` is `cd`.
 
 How a column is built:
 

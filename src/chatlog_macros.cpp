@@ -963,8 +963,9 @@ WITH e AS MATERIALIZED (
            regexp_matches(cmd, '\bgh\s+pr\s+(create|merge)\b') AS is_pr
     FROM f WHERE is_bash AND kind = 'tool_call' AND cmd IS NOT NULL
 ), heads AS (
-    -- a word with an equals sign, a quote, a backslash or a dollar sign (a secret may be in it) is 'other', before its directory is dropped
-    SELECT sid, histogram(CASE WHEN regexp_matches(w0, '^[A-Za-z0-9_.+/-]+$')
+    -- a word with an equals sign, a quote, a backslash or a dollar sign (a secret may be in it), or a word that
+    -- quackie_stack_redact changes (a token typed as the command), is 'other', before its directory is dropped
+    SELECT sid, histogram(CASE WHEN regexp_matches(w0, '^[A-Za-z0-9_.+/-]+$') AND quackie_stack_redact(w0) = w0
                                     AND length(regexp_replace(w0, '^.*/', '')) BETWEEN 1 AND 40
                                THEN regexp_replace(w0, '^.*/', '') ELSE 'other' END) AS command_heads
     FROM cmds GROUP BY sid
