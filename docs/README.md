@@ -195,10 +195,10 @@ rich        waiting_user  1           1            build the thing please
 | Group | Columns |
 |---|---|
 | Identity | `session_id, runtime, path` (the file) |
-| Name | `title` (as `read_session_list`), `title_source` (`custom`, `agent_name`, `ai`, `session_info` or `description`), `first_request` (the first user message, 200 characters at most). Both go through `quackie_stack_redact` (see below) |
+| Name | `title` (as `read_session_list`), `title_source` (`custom`, `agent_name`, `ai`, `session_info` or `description`), `first_request` (the first text part of the first user message, 200 characters at most). Both go through `quackie_stack_redact` (see below) |
 | Place | `cwd`, `git_branch_first`, `git_branch_last` |
 | Time | `started_at, ended_at, duration_ms`, `active_ms` (the sum of gaps between events that are under 5 minutes) |
-| Size | `turns_user, turns_agent, events, compactions, subagents` |
+| Size | `turns_user, turns_agent` (messages: a message with several parts counts once), `events` (parts), `compactions, subagents` |
 | Tokens | `tokens_in, tokens_out, tokens_cache_read, tokens_cache_write` (the main file), `tokens_subagents` (input plus output), `models` |
 | Tools | `tool_counts` (a map of tool name to calls), `tool_errors` (results with `is_error`) |
 | Files | `files_read, files_written`: paths, sorted, 200 at most each; `files_more` counts the rest |

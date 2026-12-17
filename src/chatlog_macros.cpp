@@ -968,7 +968,7 @@ WITH lg AS MATERIALIZED (
     FROM read_session_ledger(src, subagents := false) l
 ), e AS MATERIALIZED (
     SELECT split_part(x.session_id, '/', 1) AS sid, contains(x.session_id, '/') AS is_sub, x.filename AS fn,
-           x.source_seq, x.seq, x.actor, x.kind, x.tool, x.call_id, x.model,
+           x.source_seq, x.seq, x.actor, x.kind, x.format, x.tool, x.call_id, x.model,
            x.tokens_input, x.tokens_output, x.tokens_cache_read, x.tokens_cache_write,
            try_cast(x.ts AS TIMESTAMP) AS t,
            -- a hook error (its data names the hook); an API error or a pi abort has no hook
@@ -1043,8 +1043,9 @@ WITH lg AS MATERIALIZED (
     GROUP BY c.sid
 ), main AS (
     SELECT sid, count(*) AS events,
-           count(*) FILTER (actor = 'user' AND kind = 'message') AS turns_user,
-           count(*) FILTER (actor = 'agent' AND kind = 'message') AS turns_agent,
+           -- a message is a line of the log; an event is a part of it (a text, an image)
+           count(DISTINCT source_seq) FILTER (actor = 'user' AND kind = 'message') AS turns_user,
+           count(DISTINCT source_seq) FILTER (actor = 'agent' AND kind = 'message') AS turns_agent,
            count(*) FILTER (kind = 'compaction') AS compactions,
            max(seq) AS last_seq,
            -- the last event that says how the log ended: not thinking, startup records, harness notes or hook errors
@@ -1060,7 +1061,9 @@ WITH lg AS MATERIALIZED (
            sum(tokens_input) AS tokens_in, sum(tokens_output) AS tokens_out,
            sum(tokens_cache_read) AS tokens_cache_read, sum(tokens_cache_write) AS tokens_cache_write,
            list(DISTINCT model ORDER BY model) FILTER (model IS NOT NULL) AS models,
-           arg_min(c, seq) FILTER (actor = 'user' AND kind = 'message' AND trim(coalesce(c, '')) <> '') AS first_request
+           -- the first text part: format json is an image or another part that is not text
+           arg_min(c, seq) FILTER (actor = 'user' AND kind = 'message' AND format IS DISTINCT FROM 'json'
+                                   AND trim(coalesce(c, '')) <> '') AS first_request
     FROM f WHERE NOT is_sub GROUP BY sid
 ), subs AS (
     SELECT sid, sum(coalesce(tokens_input, 0) + coalesce(tokens_output, 0)) AS tokens_subagents
