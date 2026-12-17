@@ -940,6 +940,8 @@ WITH e AS MATERIALIZED (
            x.seq, x.actor, x.kind, x.tool, x.call_id, x.model,
            x.tokens_input, x.tokens_output, x.tokens_cache_read, x.tokens_cache_write,
            try_cast(x.ts AS TIMESTAMP) AS t,
+           -- a hook error (its data names the hook); an API error or a pi abort has no hook
+           CASE WHEN x.kind = 'error' THEN contains(x.data, '"hookName"') END AS is_hook,
            CASE WHEN x.kind = 'tool_call' THEN x.data::JSON -> '$.input' END AS inp,
            CASE WHEN x.kind = 'tool_result'
                 THEN coalesce(json_extract_string(x.data, '$.is_error') = 'true'
@@ -1013,11 +1015,11 @@ WITH e AS MATERIALIZED (
            count(*) FILTER (actor = 'agent' AND kind = 'message') AS turns_agent,
            count(*) FILTER (kind = 'compaction') AS compactions,
            max(seq) AS last_seq,
-           -- the last event that says how the log ended: not thinking, startup records or harness notes
+           -- the last event that says how the log ended: not thinking, startup records, harness notes or hook errors
            arg_max(actor, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
-                                       AND NOT (actor = 'harness' AND kind = 'message')) AS last_actor,
+                                       AND NOT (actor = 'harness' AND kind = 'message') AND NOT coalesce(is_hook, false)) AS last_actor,
            arg_max(kind, seq) FILTER (kind NOT IN ('thinking', 'system_prompt', 'skill_list')
-                                      AND NOT (actor = 'harness' AND kind = 'message')) AS last_kind,
+                                      AND NOT (actor = 'harness' AND kind = 'message') AND NOT coalesce(is_hook, false)) AS last_kind,
            max(seq) FILTER (kind = 'tool_result') AS result_seq,
            max(seq) FILTER (actor = 'harness' AND kind = 'message' AND starts_with(c, '[Request interrupted')) AS intr_seq,
            arg_max(is_err, seq) FILTER (kind = 'tool_result') AS result_err,

@@ -242,9 +242,9 @@ How a column is built:
 | `waiting_user` | the last event that counts is an agent message |
 | `unanswered` | the last event that counts is a user (or peer) message |
 | `compacted` | the last event that counts is a compaction summary |
-| `other` | none of these: for example, a harness error is the last event |
+| `other` | none of these: for example, an API error is the last event, or a pi run that the user aborted |
 
-Thinking, startup records and harness notes do not count as the last event. `last_seq` is the `seq` of the last event.
+Thinking, startup records, harness notes and hook errors (a Stop hook that failed after the last reply) do not count as the last event; `harness_errors` counts them. `last_seq` is the `seq` of the last event.
 
 ### read_session_records
 
