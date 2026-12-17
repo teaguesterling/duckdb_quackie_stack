@@ -201,3 +201,14 @@ N[0] = 0
 cw('x_reject', [cc('user', 'go', 0), cc('assistant', use('c1', 'Bash', command='rm x'), 1),
                 cc('user', res('c1', "The user doesn't want to proceed with this tool use.", True), 2),
                 cc('user', txt('[Request interrupted by user for tool use]'), 3)])
+def attach(t, **att):
+    N[0] += 1
+    return {'type': 'attachment', 'uuid': 'u%d' % N[0], 'timestamp': ts(t), 'isSidechain': False, 'attachment': att}
+N[0] = 0
+cw('x_stophook', [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_turn'),
+                  attach(2, type='hook_non_blocking_error', hookName='Stop', hookEvent='Stop', stderr='boom', exitCode=1)])
+N[0] = 0
+cw('x_apierror', [cc('user', 'go', 0), cc('assistant', txt('done'), 1, 'end_turn'),
+                  {'type': 'assistant', 'uuid': 'ua', 'timestamp': ts(2), 'isSidechain': False, 'isApiErrorMessage': True,
+                   'apiErrorStatus': 500, 'message': {'role': 'assistant', 'model': '<synthetic>', 'content': txt('API Error: 500')}}])
+pw('x_aborted', pi('x_aborted', pu, {'role': 'assistant', 'stopReason': 'aborted', 'model': 'pm', 'content': txt('part')}))

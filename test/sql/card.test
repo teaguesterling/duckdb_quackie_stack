@@ -257,3 +257,16 @@ SELECT session_id, end_state, last_seq, open_call FROM read_session_card('test/d
 ----
 x_reject	interrupted	4	NULL
 
+# a hook error after the last agent message does not end the log; it is counted
+query TTII
+SELECT session_id, end_state, last_seq, harness_errors FROM read_session_card('test/data/card/claude/x_stophook.jsonl');
+----
+x_stophook	waiting_user	3	1
+
+# a final API error stays other (the accepted rule), and so does a pi abort
+query TTI
+SELECT session_id, end_state, harness_errors FROM read_session_card(['test/data/card/claude/x_apierror.jsonl', 'test/data/card/pi/x_aborted.jsonl']) ORDER BY 1;
+----
+pi_x_aborted	other	1
+x_apierror	other	1
+
