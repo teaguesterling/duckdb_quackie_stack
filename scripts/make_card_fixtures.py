@@ -197,6 +197,9 @@ REDACT = [
     '-H "Authorization: Bearer FAKEhdr2" --password="FAKEhunter2"',
     '-H "X-Api-Key: FAKEk1" DB_PASSWORD="my FAKEsecret"',
     "-H 'Authorization: Bearer '\"FAKEs3cret\"",
+    # a header written with an equals sign
+    'Authorization=Bearer FAKEeq2 was sent',
+    'curl --header=X-Api-Key:FAKEeq3 --header=X-Api-Key: FAKEeq4 x',
 ]
 for k, msg in enumerate(REDACT):
     N[0] = 0
