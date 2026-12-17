@@ -73,6 +73,14 @@ cw('manyfiles', [cc('user', 'go', 0),
 N[0] = 0
 cw('titled', [cc('user', 'go', 0), title('Machine title'), {'type': 'custom-title', 'customTitle': 'Named by user'},
               cc('assistant', txt('ok'), 1, 'end_turn')])
+# the first word of a command, with a secret in a leading NAME=value word that the shell would read as one word
+HEADS = ['TOKEN="a secret b" deploy1', "TOKEN='a secret b' deploy2", 'TOKEN=a\\ secret deploy3', 'TOKEN=abc/secret',
+         'TOKEN="unbalanced secret rest', '/usr/bin/git status', 'A=1 B=2 make', '$(which secret) x']
+N[0] = 0
+hr = [cc('user', 'go', 0)]
+for k, cmd in enumerate(HEADS):
+    hr += [cc('assistant', use('h%d' % k, 'Bash', command=cmd), 1 + 2 * k), cc('user', res('h%d' % k), 2 + 2 * k)]
+cw('heads', hr + [cc('assistant', txt('ok'), 99, 'end_turn')])
 N[0] = 0
 cw('longreq', [cc('user', 'x' * 300, 0), cc('assistant', txt('ok'), 1, 'end_turn')])
 

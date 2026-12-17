@@ -206,8 +206,9 @@ rich        waiting_user  1           1            build the thing please
 | Provenance | `complete`: false when the log has a line that is not valid JSON |
 
 No full command, tool output or message text is a column. `command_heads` keeps the first word of a
-command, after leading `NAME=value` words and any directory (`/usr/bin/git` is `git`); a first word with
-other characters is `other`. `cd x && git commit` is `cd`.
+command, after leading `NAME=value` words (a value may be quoted or escaped) and any directory
+(`/usr/bin/git` is `git`). A first word that has anything but letters, digits and `_.+-/` (an equals sign, a
+quote, a backslash, a dollar sign) is `other`, so a secret in an assignment is not kept. `cd x && git commit` is `cd`.
 
 How a column is built:
 

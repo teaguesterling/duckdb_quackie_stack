@@ -87,6 +87,18 @@ SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_sess
 ----
 4	[{'key': gh, 'value': 1}, {'key': git, 'value': 1}, {'key': ls, 'value': 1}, {'key': pytest, 'value': 1}]
 
+# command_heads: a quoted or escaped value in a leading NAME=value word is not read as the command; a word that has
+# an equals sign, a quote, a backslash or a dollar sign is other, and no word of the secrets is a head
+query IT
+SELECT bash_calls, list_sort(map_entries(command_heads))::VARCHAR FROM read_session_card('test/data/card/claude/heads.jsonl');
+----
+8	[{'key': deploy1, 'value': 1}, {'key': deploy2, 'value': 1}, {'key': deploy3, 'value': 1}, {'key': git, 'value': 1}, {'key': make, 'value': 1}, {'key': other, 'value': 3}]
+
+query I
+SELECT count(*) FROM read_session_card('test/data/card/claude/heads.jsonl') t WHERE to_json(t)::VARCHAR LIKE '%secret%';
+----
+0
+
 # git: the commit from the result of git commit, the pull request from the result of gh pr create
 query TT
 SELECT commits, prs FROM read_session_card('test/data/card/claude/rich.jsonl');

@@ -937,12 +937,16 @@ WITH e AS MATERIALIZED (
     FROM e
 ), cmds AS (
     SELECT sid, fn, call_id, seq, cmd,
-           regexp_replace(regexp_extract(regexp_replace(cmd, '^(\w+=\S*\s+)+', ''), '^(\S+)', 1), '^.*/', '') AS w1,
+           -- the first word after the leading NAME=value words (a value may be quoted or escaped); w0 is the raw word
+           regexp_extract(regexp_replace(cmd, '^(\w+=(?:"(?:[^"\\]|\\.)*"|''[^'']*''|\\.|[^\s"''\\])*\s+)+', '', 's'), '^(\S+)', 1) AS w0,
            regexp_matches(cmd, '\bgit\s+(-C\s+\S+\s+)?commit\b') AS is_commit,
            regexp_matches(cmd, '\bgh\s+pr\s+(create|merge)\b') AS is_pr
     FROM f WHERE is_bash AND kind = 'tool_call' AND cmd IS NOT NULL
 ), heads AS (
-    SELECT sid, histogram(CASE WHEN regexp_matches(w1, '^[A-Za-z0-9_.+-]{1,40}$') THEN w1 ELSE 'other' END) AS command_heads
+    -- a word with an equals sign, a quote, a backslash or a dollar sign (a secret may be in it) is 'other', before its directory is dropped
+    SELECT sid, histogram(CASE WHEN regexp_matches(w0, '^[A-Za-z0-9_.+/-]+$')
+                                    AND length(regexp_replace(w0, '^.*/', '')) BETWEEN 1 AND 40
+                               THEN regexp_replace(w0, '^.*/', '') ELSE 'other' END) AS command_heads
     FROM cmds GROUP BY sid
 ), gm AS (
     SELECT c.sid, c.is_commit, c.is_pr,
