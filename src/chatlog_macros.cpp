@@ -21,6 +21,7 @@
 //   quackie_stack_ev_claude_code   Claude Code records to event rows
 //   quackie_stack_ev_pi            pi records to event rows
 //   quackie_stack_ev_agy           agy (Antigravity CLI) steps to event rows
+//   quackie_stack_card_events      read_session_events, but a file that no reader can read gives no events and no error
 //   quackie_stack_lines            the lines, with is_pi and rt (the runtime) per file, and ap (the agy
 //                                  result pairing) per line
 //   quackie_stack_cc_disposition   (scalar) the Claude Code disposition of one record
@@ -810,7 +811,7 @@ LEFT JOIN usage u ON u.fn = f.fn AND u.mid = f.mid AND u.first_key = f.source_se
 ORDER BY f.fn, f.seq
 )SQL";
 
-static const char *EVENTS_HEAD = R"SQL(
+static const char *EVENTS_HEAD_1 = R"SQL(
 WITH files AS (
     -- the runtime of each file; a file that no reader can read raises, before any event is read
     SELECT r.filename AS fn, any_value(r.runtime) AS rt
@@ -821,7 +822,12 @@ WITH files AS (
                  -- the list names every runtime the check takes: test/sql/detect.test pins it
                  THEN error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)')
                WHEN rt IS NULL
-                 THEN error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy)')
+                 THEN )SQL";
+// a file that no reader can read: an error for read_session_events, and no events, with no error, for read_session_card,
+// which gives that file a row of its own
+static const char *EVENTS_NO_RUNTIME_ERROR = R"SQL(error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy)'))SQL";
+static const char *EVENTS_NO_RUNTIME_SKIP = "true";
+static const char *EVENTS_HEAD_2 = R"SQL(
                WHEN rt NOT IN ('claude-code', 'pi', 'agy')
                  THEN error('quackie_stack: unsupported runtime ' || rt || ' (detected in ' || fn || ')')
                WHEN runtime <> 'auto' AND rt <> runtime
@@ -845,7 +851,10 @@ WITH files AS (
     SELECT error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)') AS fn
     WHERE runtime NOT IN ('auto', 'claude-code', 'pi', 'agy')
 )SQL";
-static const std::string EVENTS_SQL = std::string(EVENTS_HEAD) + EVENTS_TAIL;
+static const std::string EVENTS_SQL =
+    std::string(EVENTS_HEAD_1) + EVENTS_NO_RUNTIME_ERROR + EVENTS_HEAD_2 + EVENTS_TAIL;
+static const std::string CARD_EVENTS_SQL =
+    std::string(EVENTS_HEAD_1) + EVENTS_NO_RUNTIME_SKIP + EVENTS_HEAD_2 + EVENTS_TAIL;
 
 static const char *SESSIONS_SQL = R"SQL(
 WITH rl AS MATERIALIZED (
@@ -939,6 +948,8 @@ WHERE c.kind = 'tool_call' AND NOT c.is_server AND c.call_id <> ''
 ORDER BY c.fn, c.seq
 )SQL";
 
+// A file that no reader recognises (no JSON object, or only unknown records) has a row of its own, with runtime NULL and
+// end_state unreadable; it does not stop the other rows. A file of zero bytes has a row and is empty.
 // One row per top-level session (a session id with no '/'), from one pass over read_session_events and one over
 // read_session_list. A sub-agent counts in its parent: its tool calls, files, commands, git and errors are in the
 // parent's columns; its tokens are tokens_subagents; the turns, the times and the ending are of the main file only.
@@ -970,7 +981,7 @@ WITH lg AS MATERIALIZED (
                 WHEN x.actor = 'user' AND x.kind = 'message' THEN left(x.content, 1000)
                 -- the start of a harness note: the note [Request interrupted ...] is how the harness records a stop by the user
                 WHEN x.actor = 'harness' AND x.kind = 'message' THEN left(x.content, 40) END AS c
-    FROM read_session_events(quackie_stack_card_src(src), runtime := runtime, subagents := true) x
+    FROM quackie_stack_card_events(quackie_stack_card_src(src), runtime := runtime, subagents := true) x
     WHERE NOT EXISTS (SELECT 1 FROM lg WHERE lg.side AND lg.fn = x.filename AND lg.source_seq = x.source_seq)
 ), f AS MATERIALIZED (
     SELECT e.*,
@@ -1064,9 +1075,15 @@ WITH lg AS MATERIALIZED (
     FROM lg l GROUP BY l.sid
 ), top AS (
     SELECT l.*, (SELECT count(*) FROM read_session_list(quackie_stack_card_src(src), subagents := true) s
-                 WHERE s.session_id LIKE l.session_id || '/%') AS subagents
+                 WHERE s.session_id LIKE l.session_id || '/%') AS subagents, false AS zero_file
     FROM read_session_list(quackie_stack_card_src(src), subagents := true) l
     WHERE NOT contains(l.session_id, '/')
+    UNION ALL BY NAME
+    -- a file of zero bytes has no line, so the list has no row for it
+    SELECT parse_filename(z.filename, true) AS session_id, 0 AS subagents, 0 AS unknown_records, 0 AS invalid_records,
+           true AS zero_file, z.filename
+    FROM read_text(quackie_stack_card_src(src)) z
+    WHERE z.size = 0 AND NOT contains(z.filename, '/subagents/')
 )
 SELECT t.session_id, t.runtime, t.filename AS path,
        quackie_stack_redact(t.title) AS title,
@@ -1087,7 +1104,9 @@ SELECT t.session_id, t.runtime, t.filename AS path,
        coalesce(k.bash_calls, 0) AS bash_calls, coalesce(h.command_heads, MAP {}) AS command_heads,
        coalesce(g.commits, []) AS commits, coalesce(g.prs, []) AS prs,
        coalesce(k.error_calls[1:200], []) AS error_calls, coalesce(k.harness_errors, 0) AS harness_errors,
-       CASE WHEN coalesce(m.events, 0) = 0 THEN 'empty'
+       CASE -- no reader recognises the file (the runtime is NULL): the other columns of its row are empty
+            WHEN t.runtime IS NULL AND NOT t.zero_file THEN 'unreadable'
+            WHEN coalesce(m.events, 0) = 0 THEN 'empty'
             -- before error: a call that is open after an error result (a retry) is the state of the log
             WHEN o.open_seq > m.msg_seq THEN 'interrupted'
             WHEN coalesce(m.result_err, false) AND m.result_seq > m.msg_seq
@@ -1577,6 +1596,11 @@ static const DefaultTableMacro CHATLOG_MACROS[] = {
      {"src", nullptr},
      {{"runtime", "'auto'"}, {"subagents", "true"}, {nullptr, nullptr}},
      EVENTS_SQL.c_str()},
+    {DEFAULT_SCHEMA,
+     "quackie_stack_card_events",
+     {"src", nullptr},
+     {{"runtime", "'auto'"}, {"subagents", "true"}, {nullptr, nullptr}},
+     CARD_EVENTS_SQL.c_str()},
     {DEFAULT_SCHEMA,
      "read_session_pending",
      {"src", nullptr},
