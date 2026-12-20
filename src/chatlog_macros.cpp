@@ -26,8 +26,9 @@
 //                                  result pairing) per line
 //   quackie_stack_cc_disposition   (scalar) the Claude Code disposition of one record
 //   quackie_stack_agy_pair         (scalar) the agy result pairing of the lines of one file
-//   quackie_stack_card_src         (scalar) the paths of read_session_card: each path or pattern that ends in .jsonl and has
-//                                  no ** also gets <path without .jsonl>/subagents/*.jsonl, the sub-agent logs of its sessions
+//   quackie_stack_card_src         (scalar) the paths of read_session_card: each path or pattern that ends in
+//                                  .jsonl and has no ** also gets <path without .jsonl>/subagents/*.jsonl,
+//                                  the sub-agent logs of its sessions
 //   quackie_stack_redact           (scalar) a text with its secret-shaped words replaced by [redacted]
 //   quackie_stack_agy_pair_steps   (C++ scalar, src/agy_pair.cpp) the pairing, from one struct per line
 //
