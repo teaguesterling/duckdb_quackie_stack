@@ -1,8 +1,8 @@
 # quackie_stack
 
 quackie_stack is a DuckDB extension that reads agent session logs with SQL.
-It reads Claude Code, pi (pi-coding-agent) and agy (Antigravity CLI) logs: one JSON object per
-line, in `.jsonl` files. One query can read files of all three runtimes (see "Runtimes").
+It reads Claude Code, Codex CLI, pi (pi-coding-agent) and agy (Antigravity CLI) logs: one JSON object per
+line, in `.jsonl` files. One query can read files of all four runtimes (see "Runtimes").
 It also reads opencode, which keeps its sessions in one sqlite database: see "opencode".
 Each function is a table macro that takes a path or a glob.
 
@@ -116,7 +116,7 @@ Two cases give several events one key:
   skill lists.
 
 Parameters: `runtime := 'auto'`. `'auto'` detects the runtime of each file (see "Runtimes").
-`'claude-code'`, `'pi'` and `'agy'` require that runtime: a file of another runtime gives an error.
+`'claude-code'`, `'pi'`, `'codex'` and `'agy'` require that runtime: a file of another runtime gives an error.
 
 ### read_session
 
@@ -166,6 +166,7 @@ A turn end after a call closes it, because a crashed call never gets a result. A
 message with no tool call and:
 
 - Claude Code: `stop_reason` is `end_turn`.
+- Codex closes calls on an assistant message with `phase` set to `final_answer`.
 - pi: `stopReason` is `stop`.
 - agy: the step has content. agy writes no stop marker, so this is an inference.
 
@@ -180,7 +181,7 @@ events. It reads `subagents := true` always: a sub-agent is counted in its paren
 A path, or a pattern with no `**` that ends in `.jsonl` (`projects/*/*.jsonl`), also reads the sub-agent logs
 of its sessions, `<path without .jsonl>/subagents/*.jsonl`. A pattern with `**` must reach them itself.
 The sidechain records of a main file (Claude Code) are not events here, as in `read_session_pending`.
-A session id with a `/` is a sub-agent. Claude Code, pi and agy are covered; opencode is not.
+A session id with a `/` is a sub-agent. Claude Code, Codex, pi and agy are covered; opencode is not.
 
 ```sql
 SELECT session_id, end_state, turns_user, tool_errors, first_request
@@ -225,7 +226,7 @@ How a column is built:
 
 - Tools, files, commands, git and errors count the sub-agents too. `error_calls` lists only the main
   file's failed calls; `tool_errors` counts the sub-agents' as well. Turns, times, tokens and the ending
-  are of the main file. `tokens_*` come from the events, so only Claude Code logs fill them: they are NULL for pi and agy.
+  are of the main file. `tokens_*` come from the events, and can be NULL when usage is unavailable.
 - `files_read` is the `file_path` or `path` of the tools Read; `files_written` is that of Edit, Write,
   MultiEdit and NotebookEdit (tool names are compared in lower case). agy tools are not mapped: its
   file columns are empty.
@@ -306,14 +307,36 @@ Parameters: as for `read_session_lines`.
 `read_session_ledger` detects the runtime of each file, in this order. The other functions use it.
 
 1. **pi**: the first line that is not blank is a `{"type": "session"}` header.
-2. **agy**: a record has `step_index`, a string `type`, and a `source` of `USER_EXPLICIT`,
+2. **codex** requires a first nonblank `session_meta` record with a nonempty string `payload.id`.
+3. **agy**: a record has `step_index`, a string `type`, and a `source` of `USER_EXPLICIT`,
    `USER_IMPLICIT`, `MODEL`, `SYSTEM` or `SYSTEM_SDK`.
-3. **claude-code**: a record has `type`, `uuid` and `message`, or every record is one that the
+4. **claude-code**: a record has `type`, `uuid` and `message`, or every record is one that the
    Claude Code ledger names (for example, a file that holds only a `last-prompt` record).
 
 A file of JSON records that matches none gives an error that lists the runtimes.
 A file with no JSON record (only lines that are not JSON) gives that error too.
 An empty file and a file of blank lines have no records, so they give no events and no error.
+
+### Codex CLI
+
+Read a rollout file or a glob such as `~/.codex/sessions/**/rollout-*.jsonl`.
+
+```sql
+SELECT seq, turn, actor, kind, tool, content
+FROM read_session_events('test/data/codex/rollout.jsonl', runtime := 'codex')
+ORDER BY seq;
+```
+
+The header supplies the session id, working directory and Git branch. The latest
+`turn_context` supplies the model. Each message part in a `response_item` becomes an
+event. Developer and system messages supply prompts. User parts beginning with
+`<environment_context>` or `# AGENTS.md instructions` are treated as harness context.
+Function and custom tool results match calls by `call_id`. Cards count `exec_command`
+as a shell command. Reasoning summaries and compaction messages are included.
+
+The ledger keeps `event_msg` records, including message copies and token reports.
+The event reader skips them to avoid duplicates. Token columns are NULL.
+Encrypted reasoning stays in the raw records. Each rollout is a separate session.
 
 ### pi
 
@@ -460,7 +483,7 @@ A database in a glob of `read_session_events` still fails with the UTF-8 error o
 
 ### Internal macros
 
-`quackie_stack_ev_claude_code`, `quackie_stack_ev_pi` and `quackie_stack_ev_agy` are internal.
+`quackie_stack_ev_claude_code`, `quackie_stack_ev_pi`, `quackie_stack_ev_codex` and `quackie_stack_ev_agy` are internal.
 Each turns one runtime's records into event rows, before `read_session_events` numbers them.
 `quackie_stack_lines` gives the lines with the runtime of each file (and, for agy, the result
 pairing of each line), and `quackie_stack_cc_disposition` gives the Claude Code

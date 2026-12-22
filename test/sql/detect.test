@@ -1,5 +1,5 @@
 # name: test/sql/detect.test
-# description: runtime := 'auto' detects the runtime of each file: pi, then agy, then Claude Code; no match raises
+# description: runtime := 'auto' detects the runtime of each file: pi, then Codex, then agy, then Claude Code; no match raises
 # group: [sql]
 
 require quackie_stack
@@ -68,7 +68,7 @@ SELECT count(*) FROM read_session_events('test/data/detect/unknown.jsonl');
 statement error
 SELECT count(*) FROM read_session_events('test/data/detect/last-prompt.jsonl', runtime := 'claude');
 ----
-quackie_stack: unsupported runtime claude (runtimes: auto, claude-code, pi, agy)
+quackie_stack: unsupported runtime claude (runtimes: auto, claude-code, pi, agy, codex)
 
 # a file of only non-JSON lines has no recognised record: no runtime matches, as for unknown JSON (T13 item C)
 query TTII
@@ -103,4 +103,4 @@ message	hi
 statement error
 SELECT count(*) FROM read_session_events('test/data/detect/empty.jsonl', runtime := 'bogus');
 ----
-quackie_stack: unsupported runtime bogus (runtimes: auto, claude-code, pi, agy)
+quackie_stack: unsupported runtime bogus (runtimes: auto, claude-code, pi, agy, codex)
