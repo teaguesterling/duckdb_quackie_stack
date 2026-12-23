@@ -1,8 +1,9 @@
 # The bodies of read_session_events and read_session at da740da, verbatim from src/chatlog_macros.cpp,
 # as reference macros. test/sql/opencode_guard.test includes this file and compares the rendered
-# definitions with the built-in macros on the same binary. Do not edit the bodies. Two changes since da740da:
+# definitions with the built-in macros on the same binary. Do not edit the bodies. Changes since da740da:
 # T13 item E added the runtime-name check for an input with no record to read_session_events.
 # T17 F6 added agy to the runtime list of the unsupported-runtime error (the error text and its comment).
+# Codex adds one JSONL reader and its runtime name to the checks and errors.
 
 statement ok
 CREATE MACRO ref_read_session_events(src, runtime := 'auto', subagents := true) AS TABLE
@@ -12,12 +13,12 @@ WITH files AS (
     FROM read_session_ledger(src, subagents := subagents) r GROUP BY r.filename
 ), checked AS MATERIALIZED (
     -- MATERIALIZED, and the check in the select list: a filter on rt must not skip the check
-    SELECT fn, rt, CASE WHEN runtime NOT IN ('auto', 'claude-code', 'pi', 'agy')
+    SELECT fn, rt, CASE WHEN runtime NOT IN ('auto', 'claude-code', 'pi', 'agy', 'codex')
                  -- the list names every runtime the check takes: test/sql/detect.test pins it
-                 THEN error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)')
+                 THEN error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy, codex)')
                WHEN rt IS NULL
-                 THEN error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy)')
-               WHEN rt NOT IN ('claude-code', 'pi', 'agy')
+                 THEN error('quackie_stack: no runtime matches ' || fn || ' (runtimes: claude-code, pi, agy, codex)')
+               WHEN rt NOT IN ('claude-code', 'pi', 'agy', 'codex')
                  THEN error('quackie_stack: unsupported runtime ' || rt || ' (detected in ' || fn || ')')
                WHEN runtime <> 'auto' AND rt <> runtime
                  THEN error('quackie_stack: unsupported runtime ' || runtime || ' for the ' || rt || ' file ' || fn)
@@ -33,12 +34,15 @@ WITH files AS (
     SELECT a.* FROM quackie_stack_ev_agy(src, subagents := subagents) a
     WHERE a.fn IN (SELECT fn FROM checked WHERE ok AND rt = 'agy')
     UNION ALL BY NAME
+    SELECT d.* FROM quackie_stack_ev_codex(src, subagents := subagents) d
+    WHERE d.fn IN (SELECT fn FROM checked WHERE ok AND rt = 'codex')
+    UNION ALL BY NAME
     -- no rows: it makes the check run for every file, also when no front gives a row
     SELECT fn FROM checked WHERE NOT ok
     UNION ALL BY NAME
     -- no rows: an unknown runtime name raises also when the input has no record, so no file to check
-    SELECT error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy)') AS fn
-    WHERE runtime NOT IN ('auto', 'claude-code', 'pi', 'agy')
+    SELECT error('quackie_stack: unsupported runtime ' || runtime || ' (runtimes: auto, claude-code, pi, agy, codex)') AS fn
+    WHERE runtime NOT IN ('auto', 'claude-code', 'pi', 'agy', 'codex')
 ), usage AS (
     -- one row per model message: its last record has the final counts
     SELECT fn, mid, arg_max(j, source_seq) AS lj, min(source_seq * 1000000 + source_part) AS first_key

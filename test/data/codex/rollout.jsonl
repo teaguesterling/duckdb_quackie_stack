@@ -1,0 +1,14 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"codex-1","cwd":"/repo","git":{"branch":"main"}}}
+{"type":"turn_context","payload":{"model":"fixture-model"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Be concise."}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Check it"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check it"},{"type":"input_text","text":"Please"}]}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[],"encrypted_content":"opaque"}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"pwd\"}","call_id":"a"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"/repo"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"patch","call_id":"b"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"b","output":"ok"}}
+{"timestamp":"2026-01-01T00:00:10Z","type":"response_item","payload":{"id":"m","type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done"}]}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Done"}}
+{"type":"response_item","payload":{"type":"future"}}

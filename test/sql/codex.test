@@ -1,0 +1,106 @@
+# name: test/sql/codex.test
+# description: Codex rollouts share the JSONL ledger, events, cards and block renderer
+# group: [sql]
+
+require quackie_stack
+
+require json
+
+statement ok
+SET VARIABLE p = 'test/data/codex/rollout.jsonl';
+
+query TTTTI
+SELECT session_id, runtime, cwd, git_branch, unknown_records FROM read_session_list(getvariable('p'));
+----
+codex-1	codex	/repo	main	1
+
+query TI
+SELECT disposition, count(*) FROM read_session_ledger(getvariable('p')) GROUP BY 1 ORDER BY 1;
+----
+emitted	8
+ignored	5
+unknown	1
+
+statement ok
+CREATE TABLE ev AS FROM read_session_events(getvariable('p'), runtime := 'codex');
+
+# User context and mirrored event_msg entries must not create extra turns.
+query IIII
+SELECT count(*), count(trigger), max(turn), count(*) FILTER (actor = 'user') FROM ev;
+----
+9	1	1	2
+
+query ITT
+SELECT source_part, content, model FROM ev WHERE actor = 'user' OR source_id = 'm' ORDER BY seq;
+----
+0	Check it	NULL
+1000	Please	NULL
+0	Done	fixture-model
+
+query TTTT
+SELECT c.call_id, r.tool, coalesce(c.data::JSON ->> '$.input.cmd', c.data::JSON ->> '$.input'), r.content
+FROM ev c JOIN ev r USING (call_id) WHERE c.kind = 'tool_call' AND r.kind = 'tool_result' ORDER BY 1;
+----
+a	exec_command	pwd	/repo
+b	apply_patch	patch	ok
+
+query I
+SELECT count(*) FROM read_session_pending(getvariable('p'));
+----
+0
+
+query TITI
+SELECT first_request, bash_calls, git_branch_first, turns_user FROM read_session_card(getvariable('p'));
+----
+Check it	1	main	1
+
+query TI
+SELECT runtime, count(*) FROM read_session_events([getvariable('p'), 'test/data/detect/agy.jsonl']) GROUP BY 1 ORDER BY 1;
+----
+agy	1
+codex	9
+
+# The partial rollout reuses call id a. Its call stays open despite the other file's result.
+query TTT
+SELECT session_id, call_id, input ->> '$' FROM read_session_pending('test/data/codex/*.jsonl');
+----
+codex-2	a	{
+
+query TTI
+SELECT kind, content, turn FROM read_session_events('test/data/codex/partial.jsonl') WHERE seq BETWEEN 2 AND 4 ORDER BY seq;
+----
+message	Run it	1
+thinking	Checking	1
+compaction	Earlier work	1
+
+query I
+SELECT invalid_records FROM read_session_list('test/data/codex/partial.jsonl');
+----
+1
+
+statement ok
+INSTALL markdown FROM community;
+
+statement ok
+LOAD markdown;
+
+statement ok
+INSTALL duck_block_utils FROM community;
+
+statement ok
+LOAD duck_block_utils;
+
+statement ok
+CREATE TABLE b AS FROM read_session(getvariable('p'));
+
+query I
+SELECT (duck_blocks_validate(list({'kind': kind, 'element_type': element_type, 'content': content, 'level': level, 'encoding': encoding, 'attributes': attributes, 'element_order': element_order} ORDER BY element_order))).valid FROM b;
+----
+true
+
+query II
+SELECT count(*), count(*) FILTER (r.level = c.level + 1)
+FROM b c JOIN b r ON c.attributes['call_id'] = r.attributes['call_id']
+WHERE c.attributes['event'] = 'tool_call' AND r.attributes['event'] = 'tool_result';
+----
+2	2
