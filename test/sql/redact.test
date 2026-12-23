@@ -1,0 +1,22 @@
+# name: test/sql/redact.test
+# description: quackie_stack_redact closes the doubled-quote leak (#5)
+# group: [sql]
+
+require quackie_stack
+
+# a header value written with a doubled quote must not leave the word after the quotes: that word is the secret
+query T
+SELECT quackie_stack_redact('X-Api-Key: ""FAKEsecretvalue" tail');
+----
+[redacted]" tail
+
+query T
+SELECT quackie_stack_redact('x-api-key: ''''FAKEsecretvalue'' tail');
+----
+[redacted]' tail
+
+# a quoted value with a space still ends at its closing quote
+query T
+SELECT quackie_stack_redact('Authorization: "FAKE token" tail');
+----
+[redacted]" tail

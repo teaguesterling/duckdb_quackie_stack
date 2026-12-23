@@ -115,7 +115,7 @@ flatten(list_transform(CASE WHEN typeof(src) = 'VARCHAR' THEN [src::VARCHAR] ELS
 static const char *REDACT_SQL = R"SQL((s) AS
 array_to_string(list_transform(string_split_regex(trim(
     regexp_replace(regexp_replace(regexp_replace(regexp_replace(s,
-        '(?i)(?:\bproxy-authorization|\bauthorization|\bx-api-key|\bapi-key|\bx-auth-token)(?:\\*["''])?\s*[:=]\s*(?:\\*"[^"\r\n]*|\\*''[^''\r\n]*|(?:[A-Za-z0-9_.-]+\s+)?(?:\\*["''])+[^\s"''][^"''\r\n]*|[^\s"'']+(?:\s+[^\s"''=-][^\s"''=]*(?:\s|$|["'']))?)|\bbearer\s+(?:\\*["''])?[^\s"'']+', '[redacted]', 'gs'),
+        '(?i)(?:\bproxy-authorization|\bauthorization|\bx-api-key|\bapi-key|\bx-auth-token)(?:\\*["''])?\s*[:=]\s*(?:\\*"+[^"\r\n]*|\\*(?:'')+[^''\r\n]*|(?:[A-Za-z0-9_.-]+\s+)?(?:\\*["''])+[^\s"''][^"''\r\n]*|[^\s"'']+(?:\s+[^\s"''=-][^\s"''=]*(?:\s|$|["'']))?)|\bbearer\s+(?:\\*["''])?[^\s"'']+', '[redacted]', 'gs'),
         '-{0,2}[A-Za-z_][A-Za-z0-9_.-]*=(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|''[^'']*(?:''|$)|\\(?:.|$)|[^\s"''\\])*', '[redacted]', 'gs'),
         '[^\s/:@"'']*:[^\s/@"'']+@[^\s"'']*', '[redacted]', 'g'),
         '\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|s[kp]-|rk-|AKIA|ASIA|AIza|ya29\.|eyJ)[A-Za-z0-9_.-]{8,}', '[redacted]', 'g')),
