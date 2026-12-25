@@ -20,3 +20,31 @@ query T
 SELECT quackie_stack_redact('Authorization: "FAKE token" tail');
 ----
 [redacted]" tail
+
+# a bare word with a / inside: the / ends no run of 28, but the word is one token (#5)
+query T
+SELECT quackie_stack_redact('use token Abc12/Def34Ghi56Jkl78Mno90Pqr12 now');
+----
+use token [redacted] now
+
+# a path that starts with / is not a token
+query T
+SELECT quackie_stack_redact('see /var/lib/projects/example/workspace-tree now');
+----
+see /var/lib/projects/example/workspace-tree now
+
+# a quote inside an unquoted header value: the part after the quote is still the secret (#5)
+query T
+SELECT quackie_stack_redact('X-Api-Key: FAKEab"cdSECRETvalue');
+----
+[redacted]
+
+query T
+SELECT quackie_stack_redact('Authorization: Bearer FAKEab"cdSECRETvalue');
+----
+[redacted]
+
+query T
+SELECT quackie_stack_redact('api-key: FAKEab''cdSECRETvalue');
+----
+[redacted]
